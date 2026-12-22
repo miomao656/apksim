@@ -609,8 +609,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     lanes side by side with `run_lanes` (`scripts/ci-lanes.sh`), each writing `lane-*.log` and ending with a `lanes:` line
     of seconds. `ci-leg.sh --check` (a quick check) fails for a part no leg runs and for a leg `ci.yml` does not name.
   - Lanes need host ports of their own: 7400-7410 and 7420-7435 in `app` and `timing`, 7470/7480/7490 in `device`,
-    7491-7498 and 7510 in `replay`, 7402-7406 in `serve`, 7408 in `share`. `drive.py` takes `APKSIM_DRIVE_TRIES`,
-    so a probe of a free port skips the 20 s of retries.
+    7491-7498 and 7510 in `replay`, but for 7496 in `bisect`, 7402-7406 in `serve`, 7408 in `share`. `drive.py` takes
+    `APKSIM_DRIVE_TRIES`, so a probe of a free port skips the 20 s of retries.
   - What compares times or counts pictures must not share its cores: `timing`, `share` and `observer` run alone, and
     `serve`'s drag-window and sound checks one after the other before its lanes. On a full machine a decoder draws fewer
     pictures than it must, tests that follow the real clock miss their deadlines, `serve`'s drags see 4 video frames,
@@ -732,7 +732,7 @@ What was changed, and what keeps it short:
   of the code changes) waited longest for it: `changes`, `apks`, `image`, then eight minutes for half of the suite with a
   process per test on x86_64. Now `apks` reads the diff itself, the images are built as `ci.yml` builds them, the legs
   run on the image with the classes translated (after a promotion `ci-load-image.sh --image` fills them in 12 s), and
-  the suite is in three shards on arm64. On x86_64 a pull request runs a fifth of it: `ci.yml`'s `suites` runs all of it
+  the suite is in four shards on arm64. On x86_64 a pull request runs a fifth of it: `ci.yml`'s `suites` runs all of it
   on that image, and in ~60 releases a tag's legs never failed what a pull request's had passed.
 - **Nothing advisory before `linux-smoke`.** `test-cpu-gate`, `visual-diff`, `changed-lines`, `mac-native` and the arm64
   jobs start after it on a pull request; `affected`, `test-cpu-gate` and the arm64 jobs run only for changes that can reach them. A job

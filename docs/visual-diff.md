@@ -52,7 +52,7 @@ spec, until it is.
 
 - `scripts/visual-diff-check.py` (CI quick checks): an unchanged run, a layout change, a missing baseline, the
   threshold, `main`, `master` and a custom origin HEAD, and the goldens guard, on a stand-in run.
-- `scripts/ci-smoke.sh` (the replay leg) runs the report on the real snapshot runs it already makes: the unchanged
+- `scripts/ci-smoke.sh` (the `bisect` part) runs the report on the real snapshot runs it already makes: the unchanged
   rerun reports no change and passes a threshold of 0; the spec whose home screen differs reports exactly the home
   captures as regressions and fails it.
 - Not run on a Mac: the workflow runs in the Linux image only, and Mac goldens are not comparable byte for byte.

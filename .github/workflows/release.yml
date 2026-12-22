@@ -472,7 +472,7 @@ jobs:
           compression-level: 0
           retention-days: 2
 
-  # Each image's checks in legs side by side: the smoke test's parts and the androidTest suite in three shards (--isolate
+  # Each image's checks in legs side by side: the smoke test's parts and the androidTest suite in four shards (--isolate
   # -j 2, run as another repository's CI would run it: one container, the image's own instrument.py). After a promotion
   # they check the released images themselves, pulled by digest, with the candidate's test app; not on main (candidates).
   check:
@@ -488,12 +488,12 @@ jobs:
       fail-fast: false  # every leg's failures from one run
       matrix:
         arch: [amd64, arm64]
-        leg: [app, serve, device, replay, crawl, sweep, tests-0, tests-1, tests-2]
+        leg: [app, serve, device, replay, crawl, sweep, tests-0, tests-1, tests-2, tests-3]
         # On a pull request not the smoke parts on the amd64 image: ci.yml's `linux` legs, required too, run them on the
         # image the same Dockerfile makes there, and the whole suite. What they do not cover is the image's own
         # instrument.py with a process per test on x86_64, whose runners take 15 minutes for the suite that way: here a
         # fifth of it, all of it on arm64, and at a tag on both. ci.yml's arm64 legs are not required, so arm64's stay.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"amd64","leg":"app"},{"arch":"amd64","leg":"serve"},{"arch":"amd64","leg":"device"},{"arch":"amd64","leg":"replay"},{"arch":"amd64","leg":"crawl"},{"arch":"amd64","leg":"sweep"},{"arch":"amd64","leg":"tests-1"},{"arch":"amd64","leg":"tests-2"}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"amd64","leg":"app"},{"arch":"amd64","leg":"serve"},{"arch":"amd64","leg":"device"},{"arch":"amd64","leg":"replay"},{"arch":"amd64","leg":"crawl"},{"arch":"amd64","leg":"sweep"},{"arch":"amd64","leg":"tests-1"},{"arch":"amd64","leg":"tests-2"},{"arch":"amd64","leg":"tests-3"}]' || '[]') }}
     env:
       IMAGE: ghcr.io/${{ github.repository }}
       PROMOTED: ${{ needs.promote.outputs.promoted == 'true' }}
@@ -507,11 +507,6 @@ jobs:
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"; else V="0.0.0-ci.${GITHUB_SHA::7}"; fi
           echo "VERSION=$V" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
-        if: env.PROMOTED != 'true'
-        with:
-          name: testapp
-          path: testapks/composeapp
-      - uses: actions/download-artifact@v4
         if: env.PROMOTED == 'true'
         with:
           name: testapp
@@ -519,7 +514,7 @@ jobs:
           run-id: ${{ needs.promote.outputs.candidate-run }}
           github-token: ${{ github.token }}
       # apksim:shipped, the image itself, and for the smoke test apksim:ci, with the test APKs' classes translated.
-      - name: Load the image
+      - name: Load the image (and this run's test app)
         env:
           DIGEST: ${{ needs.promote.outputs[format('digest-{0}', matrix.arch)] }}
           GH_TOKEN: ${{ github.token }}
@@ -530,13 +525,13 @@ jobs:
             docker pull "$IMAGE@$DIGEST"  # the released image itself
             scripts/ci-load-image.sh $SHIPPED --image "$IMAGE@$DIGEST"
           else
-            scripts/ci-load-image.sh $SHIPPED --artifact "image-${{ matrix.arch }}"
+            scripts/ci-load-image.sh $SHIPPED --testapp --artifact "image-${{ matrix.arch }}"
           fi
           docker run --rm apksim:shipped --version | grep -qx "apksim $VERSION"
       - name: Smoke test (${{ matrix.leg }})
         if: "!startsWith(matrix.leg, 'tests-')"
         env:
-          SMOKE_PARTS: ${{ fromJSON('{"app":"app timing","serve":"serve","device":"device share","replay":"replay","crawl":"crawl evidence","sweep":"sweep bisect"}')[matrix.leg] }}
+          SMOKE_PARTS: ${{ fromJSON('{"app":"app","serve":"serve","device":"device share","replay":"replay","crawl":"timing crawl evidence","sweep":"sweep bisect"}')[matrix.leg] }}
           SHIPPED_IMAGE: apksim:shipped
           CRAWL_PARALLEL: 4
         run: |
@@ -552,7 +547,7 @@ jobs:
         if: startsWith(matrix.leg, 'tests-')
         env:
           SHARD: ${{ matrix.leg }}
-          SHARDS: ${{ github.event_name == 'pull_request' && matrix.arch == 'amd64' && 5 || 3 }}
+          SHARDS: ${{ github.event_name == 'pull_request' && matrix.arch == 'amd64' && 5 || 4 }}
         run: |
           mkdir -p tests
           cp testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk tests/app.apk

@@ -238,14 +238,10 @@ jobs:
         leg: [app, timing, serve, replay, crawl, sweep, suites, options, tools]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: testapp
-          path: testapks/composeapp
-      - name: Load the image
+      - name: Load the image and the test app
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-load-image.sh --artifact image
+        run: scripts/ci-load-image.sh --testapp --artifact image
       - name: Checks (${{ matrix.leg }})
         env:
           SHIPPED_IMAGE: apksim:shipped
@@ -317,14 +313,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: testapp
-          path: testapks/composeapp
-      - name: Load the image
+      - name: Load the image and the test app
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-load-image.sh --artifact image
+        run: scripts/ci-load-image.sh --testapp --artifact image
       - uses: actions/download-artifact@v4
         with:
           name: affected-apks

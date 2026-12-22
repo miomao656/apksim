@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Writes one file of an artifact of this workflow run to stdout while it downloads, in parallel ranges.
+"""Writes one file of an artifact of this workflow run to stdout while it downloads, in parallel ranges, or all of them
+into a folder.
 
     scripts/ci-fetch-artifact.py ARTIFACT MEMBER | zstd -dc | docker load
+    scripts/ci-fetch-artifact.py ARTIFACT --into DIR
 
 actions/download-artifact fetches the zip over one connection (the 600 MB Linux image took it 8 to 60 s), writes it out,
 and only then can a step read it. This reads the zip's directory from its end, then the member's bytes in 8 MB ranges, a
@@ -115,10 +117,18 @@ def copy(url, member, out):
     print(f"{member}: {total / 1e6:.0f} MB in {time.time() - start:.1f} s", file=sys.stderr)
 
 
+def extract(url, into):
+    start = time.time()
+    with zipfile.ZipFile(io.BufferedReader(Ranges(url), 1 << 20)) as z:
+        z.extractall(into)
+        total = sum(i.file_size for i in z.infolist())
+    print(f"{into}: {total / 1e6:.0f} MB in {time.time() - start:.1f} s", file=sys.stderr)
+
+
 def self_test():
-    import http.server, random, re, threading
+    import http.server, random, re, tempfile, threading
     rnd = random.Random(4)
-    want = {"image.bin": rnd.randbytes(3 * CHUNK + 12345), "small.bin": b"x" * 10}
+    want = {"image.bin": rnd.randbytes(3 * CHUNK + 12345), "small.bin": b"x" * 10, "app/build/app.apk": b"y" * 20}
     blob = io.BytesIO()
     with zipfile.ZipFile(blob, "w", zipfile.ZIP_STORED) as z:
         for name, data in want.items():
@@ -168,6 +178,10 @@ def self_test():
         out = io.BytesIO()
         copy(tried(lambda: signed_url("image")), name, out)
         assert out.getvalue() == data, name
+    with tempfile.TemporaryDirectory() as into:
+        extract(tried(lambda: signed_url("image")), into)
+        for name, data in want.items():
+            assert open(os.path.join(into, name), "rb").read() == data, name
     assert drops[0] == 0 and not errors
     print("ci-fetch-artifact.py: all checks passed")
 
@@ -175,5 +189,7 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+    elif sys.argv[2] == "--into":
+        extract(tried(lambda: signed_url(sys.argv[1])), sys.argv[3])
     else:
         copy(tried(lambda: signed_url(sys.argv[1])), sys.argv[2], sys.stdout.buffer)
