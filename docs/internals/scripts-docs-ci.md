@@ -612,7 +612,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     so a probe of a free port skips the 20 s of retries.
   - What compares times, counts pictures or compares recorded pictures must not share its cores: `timing` and `observer`
     run alone, `evidence` once one replay lane is left, `serve`'s drag-window and sound checks one after the other before
-    its lanes. A recording replayed on a full machine draws a different frame at its marks ("diverged at point 4"), a
+    its lanes, and `share-check.py` after the other `serve` lanes finish. A recording replayed on a full machine draws a different frame at its marks ("diverged at point 4"), a
     decoder draws fewer than it must, tests that follow the real clock miss their deadlines, and `serve`'s drags see
     4 video frames (the journeys beside its lanes): each happened while the legs were packed.
   `test-cpu-gate` (with the `build` job's image and the anchor's from GHCR, after `linux-smoke`; on pull requests only for

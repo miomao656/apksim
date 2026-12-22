@@ -1282,6 +1282,8 @@ serve_lane_kept() {
   # An app's restart keeps the inspector's rules and logcat (issue 710): this server runs with both.
   python3 "$ROOT/scripts/restart-check.py" --serve-url "http://127.0.0.1:$SERVE3_PORT" --token "$OUT/serve.token" --inspect | tee "$OUT/restart-check-inspect.log"
   # Shared sessions: a session's view-only link, its rules, and 40 viewers at once (the limit is 44: one more is refused).
+  # Wait for the other serve lanes so share-check.py's CPU shader FPS check does not run during the 4-way encode peak.
+  after_lanes "$OUT" serve-session serve-page serve-slow serve-standby
   python3 "$ROOT/scripts/share-check.py" "http://127.0.0.1:$SERVE3_PORT" --token "$OUT/serve.token" --swarm python \
     --viewers 40 --seconds 6 --server-max 44 | tee "$OUT/share-check.log"
 }
