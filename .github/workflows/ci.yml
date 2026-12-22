@@ -118,11 +118,10 @@ jobs:
         run: scripts/ci-changes.sh "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$BASE" "$HEAD_SHA"
       # With the same app targeting SDK 28 (app/build-t28/, docs/conformance.md): ci-tests.sh's `options` runs the
       # target-dependent classes on it.
-      - name: Build the runtime and the test app (debug, androidTest, uiserver, peer, probe, minified, target 28)
+      - name: Build the runtime and the test app (debug, androidTest, uiserver, peer, probe, target 28)
         if: steps.diff.outputs.code != 'false'
         uses: ./.github/actions/linux-build
         with:
-          extra-app-tasks: ':app:assembleMinified'
           target-28: 'true'
           flatten: 'false'
           while-compiling: scripts/ci-builder.sh "$CACHE_REF"
@@ -158,6 +157,35 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  # The test app through R8, which takes as long as all of `build` when the app changed (else it comes from the cache, in
+  # half a minute). Without a look at the diff, so that it starts at once: where there is no code to check it is a cache hit.
+  minified:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-build
+        with:
+          runtime: 'false'
+          minified: 'true'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minified
+          path: testapks/composeapp/app/build/outputs/apk/minified
+          retention-days: 1
+
+  # instrument.py and what sizes its runs, against a stand-in apksim: no build needed, but a runner of their own, as they
+  # check which processes run at once (beside other checks one saw a single process where two should have been busy).
+  instrument-checks:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/instrument-check.py
+      - run: python3 scripts/capacity-check.py
+
   # Fast, image-free checks (DEX translator, call sites, H2/tap, crawler unit checks, stub census...) in parallel across 4
   # cores. After `build`, for its test app: a job beside it that waited for the APKs would hold a runner while `build` is
   # queued for one, and time out on a busy day.
@@ -182,8 +210,8 @@ jobs:
   # The image checks, in legs that each share a runner's cores among checks that do not compare times. What a leg runs is
   # in scripts/ci-leg.sh, which also runs one on any machine with Docker.
   linux:
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.code != 'false' }}
+    needs: [build, minified]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.minified.result == 'success' && needs.build.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -196,6 +224,11 @@ jobs:
         with:
           name: testapp
           path: testapks/composeapp
+      - uses: actions/download-artifact@v4
+        if: matrix.leg == 'app'
+        with:
+          name: minified
+          path: testapks/composeapp/app/build/outputs/apk/minified
       - name: Load the image
         env:
           GH_TOKEN: ${{ github.token }}
@@ -259,7 +292,7 @@ jobs:
   # The required check (the ruleset names it): passes when `changes` (with the privacy check) passed and, for a code
   # change, the build, quick-checks and every leg did (`affected` may be skipped: the change cannot reach it). A docs-only change needs only the privacy check.
   linux-smoke:
-    needs: [changes, build, quick-checks, linux, affected]
+    needs: [changes, build, instrument-checks, quick-checks, linux, affected]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -269,14 +302,16 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.build.outputs.code }}
           BUILD: ${{ needs.build.result }}
+          INSTRUMENT: ${{ needs.instrument-checks.result }}
           QUICK: ${{ needs.quick-checks.result }}
           LEGS: ${{ needs.linux.result }}
           AFFECTED: ${{ needs.affected.result }}
           AFFECTED_WANTED: ${{ needs.build.outputs.affected }}
         run: |
-          echo "changes and privacy: $CHANGES, code change: ${CODE:-unknown}, build: $BUILD, quick-checks: $QUICK, legs: $LEGS, affected: $AFFECTED"
+          echo "changes and privacy: $CHANGES, code change: ${CODE:-unknown}, build: $BUILD, instrument-checks: $INSTRUMENT, quick-checks: $QUICK, legs: $LEGS, affected: $AFFECTED"
           for r in "$CHANGES" "$BUILD"; do [ "$r" = success ] || exit 1; done
           if [ "$CODE" != false ]; then
+            [ "$INSTRUMENT" = success ] || exit 1
             [ "$QUICK" = success ] || exit 1
             [ "$LEGS" = success ] || exit 1
             [ "$AFFECTED" = success ] || [ "$AFFECTED_WANTED" = false ] || exit 1
@@ -475,8 +510,8 @@ jobs:
           retention-days: 1
 
   linux-arm64:
-    needs: [changes, build-arm64]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.arm64 != 'false' && needs.build-arm64.result == 'success' }}
+    needs: [changes, build-arm64, minified]
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.arm64 != 'false' && needs.build-arm64.result == 'success' && needs.minified.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
@@ -489,6 +524,11 @@ jobs:
         with:
           name: testapp
           path: testapks/composeapp
+      - uses: actions/download-artifact@v4
+        if: matrix.leg == 'app'
+        with:
+          name: minified
+          path: testapks/composeapp/app/build/outputs/apk/minified
       - name: Load the image
         env:
           GH_TOKEN: ${{ github.token }}
@@ -498,6 +538,7 @@ jobs:
           SMOKE_PARTS: ${{ fromJSON('{"app":"app timing","serve-tests":"serve","device-replay":"device replay","crawl":"crawl evidence"}')[matrix.leg] }}
           GAPS_CHECK: strict  # as the x86_64 app leg
           SMOKE_WEBRTC: required
+          SMOKE_MINIFIED: required
           SHIPPED_IMAGE: apksim:shipped
         run: scripts/ci-smoke.sh apksim:ci testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk smoke
       - name: Test run (androidTest suite, GLES on Mesa, 2 shards)

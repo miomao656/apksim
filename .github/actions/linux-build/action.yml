@@ -15,9 +15,9 @@ inputs:
   runtime:
     description: Fetch the libraries and compile the runtime (release.yml's `apks` builds only the test app)
     default: 'true'
-  extra-app-tasks:
-    description: Extra Gradle tasks to include in the test app build (e.g. ':app:assembleMinified')
-    default: ''
+  minified:
+    description: Build the test app's R8 build (:app:assembleMinified) in place of the debug ones. R8 takes minutes
+    default: 'false'
   target-28:
     description: Also build the test app and its tests for target SDK 28 (app/build-t28/, docs/conformance.md)
     default: 'false'
@@ -47,7 +47,7 @@ runs:
         path: |
           testapks/composeapp/*/build/outputs/apk
           testapks/composeapp/app/build-t28/outputs/apk
-        key: apksim-testapp-v1-${{ inputs.extra-app-tasks }}-t28-${{ inputs.target-28 }}-${{ hashFiles('testapks/composeapp/**', '.github/actions/linux-build/action.yml') }}
+        key: apksim-testapp-v1-${{ inputs.minified == 'true' && 'minified' || 'debug' }}-t28-${{ inputs.target-28 }}-${{ inputs.minified == 'true' && hashFiles('testapks/composeapp/**', '!testapks/composeapp/app/src/androidTest/**', '.github/actions/linux-build/action.yml') || hashFiles('testapks/composeapp/**', '.github/actions/linux-build/action.yml') }}
     - id: gradle
       shell: bash
       env:
@@ -91,7 +91,7 @@ runs:
       env:
         RUNTIME: ${{ inputs.runtime }}
         APPS_READY: ${{ steps.gradle.outputs.apps }}
-        EXTRA_APP_TASKS: ${{ inputs.extra-app-tasks }}
+        MINIFIED: ${{ inputs.minified }}
         TARGET_28: ${{ inputs.target-28 }}
         APKSIM_SKIP_FLATTEN: ${{ inputs.flatten == 'true' && '0' || '1' }}
         WHILE_COMPILING: ${{ inputs.while-compiling }}
@@ -102,8 +102,13 @@ runs:
         apps() {
           export JAVA_HOME="$JAVA_HOME_17_X64"
           cd testapks/composeapp
+          if [ "$MINIFIED" = true ]; then
+            # Without the lint of a release that nobody ships (it is as long as R8), and with memory for R8.
+            ./gradlew -q -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" :app:assembleMinified -x :app:lintVitalMinified
+            return
+          fi
           ./gradlew -q :app:assembleDebug :app:assembleDebugAndroidTest :uiserver:assembleDebug :peer:assembleDebug \
-            :probe:assembleDebug :webrtc:assembleDebug $EXTRA_APP_TASKS
+            :probe:assembleDebug :webrtc:assembleDebug
           [ "$TARGET_28" != true ] || ./gradlew -q -Papksim.targetSdk=28 :app:assembleDebug :app:assembleDebugAndroidTest
         }
         pids=() names=()

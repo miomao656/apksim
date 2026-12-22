@@ -732,12 +732,16 @@ echo "sysfs: $sysfs_seen"
 [[ "$sysfs_seen" == "sysfs: 1 sysfs: 0 sysfs: missing " ]] && grep -q 'sysfs /etc/passwd 1 -> error' <<<"$sysfs_out" \
   || { echo "--sysfs or the sysfs command did not reach the app's FileReader" >&2; echo "$sysfs_out" >&2; cat "$OUT/sysfs.log" >&2; exit 1; }
 
-# The same inspection on the test app's R8 build (ci.yml builds :app:assembleMinified beside the debug APK): Compose's
+# The same inspection on the test app's R8 build (ci.yml's `minified` job, :app:assembleMinified): Compose's
 # classes are renamed there, so the tree must come from accessibility and say so, and nothing may fail.
 MINIFIED="$(dirname "$APK")/../minified/app-minified.apk"
 if [[ -f "$MINIFIED" ]]; then
   MIN_PORT=7409 MIN_NAME=$NAME-minified
   cp "$MINIFIED" "$OUT/app-minified.apk"
+  # Its baseline profile, as the reader sees it (scripts/check-baseline-profile.sh has the other half, without an APK).
+  docker run --rm --platform "$PLATFORM" -v "$OUT:/work" --entrypoint bash "$SHIPPED_IMAGE" -c '
+    cd /opt/apksim/work && java -Xmx128m -Dapksim.cacheRoot=/tmp/cache \
+      -cp "apksim.jar:$(ls runtime/lib/*.jar | tr "\n" ":")" dev.apksim.BaselineProfileCheck /work/app-minified.apk'
   trap 'docker logs "$MIN_NAME" > "$OUT/minified.log" 2>&1 || true; docker rm -f "$MIN_NAME" >/dev/null 2>&1 || true' EXIT
   docker run -d --name "$MIN_NAME" --platform "$PLATFORM" -p "127.0.0.1:$MIN_PORT:$MIN_PORT" -v "$OUT:/work" "$SHIPPED_IMAGE" \
     --control "$MIN_PORT" --control-bind 0.0.0.0 app-minified.apk >/dev/null
@@ -755,7 +759,7 @@ if [[ -f "$MINIFIED" ]]; then
   docker rm -f "$MIN_NAME" >/dev/null 2>&1 || true
   trap '' EXIT
 elif [[ "${SMOKE_MINIFIED:-}" == required ]]; then  # ci.yml's legs: a lost artifact path must not pass as "skipped"
-  echo "no $MINIFIED: ci.yml builds it (:app:assembleMinified) and the testapp artifact carries it" >&2; exit 1
+  echo "no $MINIFIED: ci.yml's minified job builds it (:app:assembleMinified), its artifact goes to the app leg" >&2; exit 1
 else
   echo "ui-inspect-check --minified: skipped (no $MINIFIED: gradlew :app:assembleMinified builds it)"
 fi

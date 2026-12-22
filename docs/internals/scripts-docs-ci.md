@@ -55,7 +55,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   queue, docs/workers.md; `workers-check.py` checks them on the test app), `affected.py` (instrument.py's test-impact recording and selection and its
   time-balanced shards, see docs/affected-tests.md; `affected-check.py` checks them on the test app, breaking files
   and rebuilding it), `capacity.py` (the machine's usable cores and memory, what `-j auto` and `--shards auto` make of them, and
-  the slots runs share with `APKSIM_JOBS`; `capacity-check.py` in CI's quick checks, made-up `/proc` and `/sys` trees and real
+  the slots runs share with `APKSIM_JOBS`; `capacity-check.py` in CI's `instrument-checks`, made-up `/proc` and `/sys` trees and real
   processes), `affected-ci.py` (a pull request's affected-tests plan from the default branch's published map:
   `meta`, `plan` and `run`, falling back to the whole suite with a reason when the map is missing, foreign or stale;
   `affected-ci-check.py` checks it on a made-up repository in CI's quick checks; docs/examples/affected-tests.yml),
@@ -116,7 +116,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   current one, keeping their time and never over one it has, and leaves a folder used within the day; the key is
   the same from a copy of the jar in another folder or with its entries reordered and re-timed; a process whose jar
   is renamed over keeps no classes (`ClassCache.JarNote`), for a change of time or of size alone),
-  `check-baseline-profile.sh [APK...]` (CI quick check, given the minified test app: `BaselineProfileCheck` encodes
+  `check-baseline-profile.sh [APK...]` (CI quick check; the app leg runs its other half, on the minified test app: `BaselineProfileCheck` encodes
   V010_P profiles as androidx.profileinstaller writes them and reads them back field for field, up to 255 DEX files
   and one of 65,536 methods; malformed files (other magics and versions, every cut of the file, its zlib stream and
   its body, sizes and counts past them, a body over 16 MB) must throw what `AppClasses.queueProfile` catches, in
@@ -592,13 +592,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   the version picker, `versions.json` and every link between pages are relative.
 - `.github/workflows/ci.yml` (why it is cut up this way: "How long a pull request waits" below). `changes`
   (`scripts/ci-changes.sh`) says what a change can affect and runs the personal-information check. `build` does not wait
-  for it (it works out its own answer): the runtime, the test app with its minified and target-28 builds, and the Linux
+  for it (it works out its own answer): the runtime, the test app with its target-28 build, and the Linux
   image with the GHCR BuildKit cache `ghcr.io/aglose/apksim-candidate:buildcache-amd64`. `quick-checks`
   (`scripts/run-quick-checks.py -j 4`) runs after it: add an image-free check to `CHECKS` there, not as a step in
-  `ci.yml`. Beside that the `linux` legs, `app`, `serve`, `replay`, `crawl`, `suites` and `options`: what each runs is in
+  `ci.yml`. `instrument-check.py` and `capacity-check.py` have a runner to themselves (`instrument-checks`, beside `build`; `minified`, the test app's R8 build, is there too):
+  they check which processes run at once, which other checks beside them change. Then the `linux` legs, `app`, `serve`,
+  `replay`, `crawl`, `suites` and `options`: what each runs is in
   `scripts/ci-leg.sh`, which runs one on any machine with Docker (`scripts/ci-leg.sh replay`). `affected` runs beside
   them when a change can reach it (all runs on `main`). `linux-smoke`, the required check, passes when `changes`,
-  `build`, `quick-checks` and `linux` did and `affected` did or was skipped.
+  `build`, `instrument-checks`, `quick-checks` and `linux` did and `affected` did or was skipped.
   - `scripts/ci-smoke.sh`'s parts are `app`, `timing`, `device`, `replay`, `crawl`, `evidence` and `serve`;
     `scripts/ci-tests.sh`'s, the androidTest suite with `--instrument`, are `observer`, `suites` and `options`. Both run
     lanes side by side with `run_lanes` (`scripts/ci-lanes.sh`), each writing `lane-*.log` and ending with a `lanes:` line
@@ -691,7 +693,7 @@ once, 5 of them on Macs, for every branch and `main` together, so a job no requi
 What was changed, and what keeps it short:
 
 - **The longest path is `build`, then one leg.** `build` does not wait for `changes`. Its Gradle work comes whole from
-  Actions' cache, the image's cached layers are pulled while the runtime compiles (`ci-builder.sh`,
+  Actions' cache where neither the libraries nor the test app changed, the image's cached layers are pulled while the runtime compiles (`ci-builder.sh`,
   `docker-build.sh --prefetch`), and the image goes from BuildKit to a compressed file without Docker in between
   (`docker-build.sh --save`). A leg reads that file into Docker while it downloads, in parallel ranges
   (`ci-load-image.sh --artifact`, `ci-fetch-artifact.py`): `actions/download-artifact` took 8 to 60 s before the loading,
@@ -702,6 +704,12 @@ What was changed, and what keeps it short:
   the image as `apksim:ci`. `apksim:shipped` is the image as released: the first launch, the first launch of the minified
   app, the whole suite in one process and code loaded at run time are checked on it (`SHIPPED_IMAGE`). The packs are for
   this runtime alone (their folder is its hash), so stale ones cannot be used.
+- **A changed test app is built without R8 first.** 29 of the 66 code changes before 22 December changed the test app's
+  sources, so for almost half the pull requests the cache above misses. Everything built together then took up to 7
+  minutes, before any leg could start: R8 alone 2.5, and the release lint Gradle runs beside it 2 more. The debug apps take
+  1.5 after a change of the app's sources (4 cores, Gradle's own cache filled). So the R8 build is a job of its own
+  beside `build` (`minified`), without the lint, and takes about as long; its cache key leaves out `src/androidTest`,
+  which it does not contain.
 - **Six legs of about the same length.** More, shorter legs wait longer for runners than they save, and each spends half
   a minute fetching the image. A new check goes into a leg with room, beside something that waits; look at the `lanes:`
   lines of a run first. Most checks wait more than they work: the app leg, one session of five minutes for the most part,
