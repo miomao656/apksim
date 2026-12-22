@@ -43,6 +43,33 @@ wait_ping() {  # wait_ping PORT [MAX_TRIES=480]
 }
 
 new_token() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$OUT/serve.token"; }  # for apksim serve
+# Collect a serve container's stdout/stderr, session logs and any hs_err* reports (plus standby logs when requested)
+# before removal. Checks container existence first so an EXIT trap never clobbers logs already dumped before rm.
+dump_serve_container() {
+  local cname="$1" prefix="$2" with_standby="${3:-0}"
+  docker container inspect "$cname" >/dev/null 2>&1 || return 0
+  docker logs "$cname" > "$OUT/$prefix.log" 2>&1 || true
+  rm -rf "$OUT/$prefix-sessions" "$OUT/$prefix-hs_err"
+  docker cp "$cname:/opt/apksim/work/serve/logs" "$OUT/$prefix-sessions" >/dev/null 2>&1 || true
+  local tmp_tar="$OUT/$prefix-hs_err.tar"
+  if docker exec "$cname" bash -c '
+    files=()
+    while IFS= read -r -d "" f; do files+=("${f#/}"); done < <(
+      find /opt/apksim /tmp /work -maxdepth 5 -type f -name "hs_err*" -print0 2>/dev/null
+    )
+    if [ "${1:-0}" = 1 ]; then
+      while IFS= read -r -d "" f; do files+=("${f#/}"); done < <(
+        find /tmp -maxdepth 2 -type f -name "apksim-standby-*.log" -print0 2>/dev/null
+      )
+    fi
+    [ "${#files[@]}" -gt 0 ] || exit 1
+    tar -cf - -C / -- "${files[@]}" 2>/dev/null
+  ' _ "$with_standby" > "$tmp_tar" 2>/dev/null && [ -s "$tmp_tar" ]; then
+    mkdir -p "$OUT/$prefix-hs_err"
+    tar -xf "$tmp_tar" -C "$OUT/$prefix-hs_err" 2>/dev/null || true
+  fi
+  rm -f "$tmp_tar"
+}
 
 wait_health() {  # wait_health PORT TOKEN_FILE [MAX_TRIES=240]
   local p="$1" tf="$2" max="${3:-240}"
@@ -1164,33 +1191,6 @@ fi  # crawl, sweep, evidence
 
 if part serve; then
 (
-# Collect a serve container's stdout/stderr, session logs and any hs_err* reports (plus standby logs when requested)
-# before removal. Checks container existence first so an EXIT trap never clobbers logs already dumped before rm.
-dump_serve_container() {
-  local cname="$1" prefix="$2" with_standby="${3:-0}"
-  docker container inspect "$cname" >/dev/null 2>&1 || return 0
-  docker logs "$cname" > "$OUT/$prefix.log" 2>&1 || true
-  rm -rf "$OUT/$prefix-sessions" "$OUT/$prefix-hs_err"
-  docker cp "$cname:/opt/apksim/work/serve/logs" "$OUT/$prefix-sessions" >/dev/null 2>&1 || true
-  local tmp_tar="$OUT/$prefix-hs_err.tar"
-  if docker exec "$cname" bash -c '
-    files=()
-    while IFS= read -r -d "" f; do files+=("${f#/}"); done < <(
-      find /opt/apksim /tmp /work -maxdepth 5 -type f -name "hs_err*" -print0 2>/dev/null
-    )
-    if [ "${1:-0}" = 1 ]; then
-      while IFS= read -r -d "" f; do files+=("${f#/}"); done < <(
-        find /tmp -maxdepth 2 -type f -name "apksim-standby-*.log" -print0 2>/dev/null
-      )
-    fi
-    [ "${#files[@]}" -gt 0 ] || exit 1
-    tar -cf - -C / -- "${files[@]}" 2>/dev/null
-  ' _ "$with_standby" > "$tmp_tar" 2>/dev/null && [ -s "$tmp_tar" ]; then
-    mkdir -p "$OUT/$prefix-hs_err"
-    tar -xf "$tmp_tar" -C "$OUT/$prefix-hs_err" 2>/dev/null || true
-  fi
-  rm -f "$tmp_tar"
-}
 # apksim serve: a token (any address but loopback needs one), only serve's port published, the test app listed.
 SERVE_NAME=apksim-serve-smoke-$$ SERVE_PORT=7402
 new_token

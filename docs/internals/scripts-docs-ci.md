@@ -720,11 +720,12 @@ What was changed, and what keeps it short:
   beside `build` (`minified`: 5.2 minutes on its first run), without the lint; its cache key leaves out `src/androidTest`,
   which it does not contain. Only `linux-minified` waits for it, a leg with ten seconds of checks.
 - **Nine legs of about the same length.** The longest decides. On GitHub six had 184 to 210 s of checks each; nine have
-  100 to 180 on a slower machine than GitHub's. Each leg also spends about 45 s on its runner's start and on fetching the image, and takes one of the 20
-  places, so a new check goes into a leg with room, beside something that waits: look at the `lanes:` lines of a run first. Most checks wait more than they work: the app leg, one session of five minutes for the most part,
-  kept 1.1 of its 4 cores busy, and is now seven sessions beside each other. A check of several independent parts takes one
-  to run (`replay-check.py --part`, `crawl-check.py --part`, `serve-check.py --rejoin-only`), so that its parts can be
-  lanes or legs.
+  100 to 180 on a slower machine than GitHub's. Each leg also spends about 45 s on its runner's start and on fetching
+  the image, and takes one of the 20 places, so a new check goes into a leg with room, beside something that waits: look
+  at the `lanes:` lines of a run first. Most checks wait more than they work: the app leg, one session of five minutes
+  for the most part, kept 1.1 of its 4 cores busy, and is now seven sessions beside each other. A check of several
+  independent parts takes one to run (`replay-check.py --part`, `crawl-check.py --part`, `serve-check.py
+  --rejoin-only`), so that its parts can be lanes or legs.
 - **`release-checks` is required too**, and a pull request that changes `docker/`, the build action or `release.yml` (17 %
   of the code changes) waited longest for it: `changes`, `apks`, `image`, then eight minutes for half of the suite with a
   process per test on x86_64. Now `apks` reads the diff itself, the images are built as `ci.yml` builds them, the legs

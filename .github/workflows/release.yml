@@ -337,7 +337,7 @@ jobs:
   # the Mac package, both images (each trains its startup cache on the app) and the checks (after a promotion, from the
   # candidate's run). One job, as every job is a wait for a runner more on a pull request's longest chain.
   # - package: what the Mac package is built from or ships (the launcher, setup, training, packaging, the scripts).
-  # - image: how the release images are built and checked (this file, docker/, the image build script, the Linux build
+  # - image: how the release images are built, loaded and checked (this file, docker/, the scripts for it, the Linux build
   #   action). Other changes reach the same image through ci.yml's legs.
   # If the diff step fails, so does this job, and with it `release-checks`.
   apks:
@@ -360,7 +360,7 @@ jobs:
           package=true image=true
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --no-renames --name-only "$BASE...$HEAD_SHA")
-            img='^(\.github/workflows/release\.yml|docker/|scripts/(docker-build\.sh|promote-release\.py|throughput\.py)$|\.github/actions/linux-build/)'
+            img='^(\.github/workflows/release\.yml|docker/|scripts/(docker-build\.sh|ci-(builder|class-apks|load-image)\.sh|ci-fetch-artifact\.py|promote-release\.py|throughput\.py)$|\.github/actions/linux-build/)'
             pkg='^(\.github/workflows/release\.yml|scripts/(package-release|notarize-release|setup|train|jdk|use)\.sh|apksim|install\.sh|scripts/(ctl|drive|instrument|throughput|affected|accounting|suites|suitetimes|workers|coverage|snapshot|crawl|crawl-select|pr-evidence|device-profile|replay-adb|mcp|sign-macos|sign-macos-check|promote-release)\.py)$|^packaging/'
             compat='^scripts/(compat-stubs\.tsv|(compat|compat-check|so-imports|subsystem-audit)\.py)$'
             printf '%s\n' "$files" | grep -qE "$img|$compat" || image=false
