@@ -158,8 +158,10 @@ jobs:
           retention-days: 1
 
   # The test app through R8, which takes as long as all of `build` when the app changed (else it comes from the cache, in
-  # half a minute). Without a look at the diff, so that it starts at once: where there is no code to check it is a cache hit.
+  # half a minute). Only `linux-app` waits for it, so R8 holds up no other leg; docs-only changes skip it.
   minified:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -208,27 +210,23 @@ jobs:
         run: python3 scripts/run-quick-checks.py -j 4
 
   # The image checks, in legs that each share a runner's cores among checks that do not compare times. What a leg runs is
-  # in scripts/ci-leg.sh, which also runs one on any machine with Docker.
+  # in scripts/ci-leg.sh, which also runs one on any machine with Docker. `linux-app` runs the `app` leg below so only it
+  # waits for `minified`.
   linux:
-    needs: [build, minified]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.minified.result == 'success' && needs.build.outputs.code != 'false' }}
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false  # every leg's failures from one run
       matrix:
-        leg: [app, serve, replay, crawl, suites, options]
+        leg: [serve, replay, crawl, suites, options]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: testapp
           path: testapks/composeapp
-      - uses: actions/download-artifact@v4
-        if: matrix.leg == 'app'
-        with:
-          name: minified
-          path: testapks/composeapp/app/build/outputs/apk/minified
       - name: Load the image
         env:
           GH_TOKEN: ${{ github.token }}
@@ -244,6 +242,57 @@ jobs:
         if: always()
         with:
           name: smoke-${{ matrix.leg }}
+          if-no-files-found: ignore
+          path: |
+            smoke/*.log
+            smoke/*/*.png
+            smoke/*/*.log
+            smoke/*/serve*-sessions/**
+            smoke/*/serve*-hs_err/**
+            smoke/*/network/*.log
+            smoke/*/network/rec.har
+            smoke/*/snapshots/*.log
+            smoke/*/snapshots/*/report.html
+            smoke/*/snapshots/*/results.json
+            smoke/*/snapshots/*/actual/**
+            smoke/*/snapshots/*/golden/**
+            smoke/*/snapshots/*/diff/**
+            tests/junit*.xml
+            tests/lane-*.log
+            tests/bundle-check/**
+            tests/observer-gate/**
+            tests28/junit.xml
+
+  # The `app` leg alone: the only leg that reads `minified`, so R8 holds up no other leg.
+  linux-app:
+    needs: [build, minified]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.minified.result == 'success' && needs.build.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: testapp
+          path: testapks/composeapp
+      - uses: actions/download-artifact@v4
+        with:
+          name: minified
+          path: testapks/composeapp/app/build/outputs/apk/minified
+      - name: Load the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-load-image.sh --artifact image
+      - name: Checks (app)
+        env:
+          SHIPPED_IMAGE: apksim:shipped
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          scripts/ci-leg.sh app apksim:ci
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-app
           if-no-files-found: ignore
           path: |
             smoke/*.log
@@ -292,7 +341,7 @@ jobs:
   # The required check (the ruleset names it): passes when `changes` (with the privacy check) passed and, for a code
   # change, the build, quick-checks and every leg did (`affected` may be skipped: the change cannot reach it). A docs-only change needs only the privacy check.
   linux-smoke:
-    needs: [changes, build, instrument-checks, quick-checks, linux, affected]
+    needs: [changes, build, minified, instrument-checks, quick-checks, linux, linux-app, affected]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -302,18 +351,22 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.build.outputs.code }}
           BUILD: ${{ needs.build.result }}
+          MINIFIED: ${{ needs.minified.result }}
           INSTRUMENT: ${{ needs.instrument-checks.result }}
           QUICK: ${{ needs.quick-checks.result }}
           LEGS: ${{ needs.linux.result }}
+          APP_LEG: ${{ needs.linux-app.result }}
           AFFECTED: ${{ needs.affected.result }}
           AFFECTED_WANTED: ${{ needs.build.outputs.affected }}
         run: |
-          echo "changes and privacy: $CHANGES, code change: ${CODE:-unknown}, build: $BUILD, instrument-checks: $INSTRUMENT, quick-checks: $QUICK, legs: $LEGS, affected: $AFFECTED"
+          echo "changes and privacy: $CHANGES, code change: ${CODE:-unknown}, build: $BUILD, minified: $MINIFIED, instrument-checks: $INSTRUMENT, quick-checks: $QUICK, legs: $LEGS, app leg: $APP_LEG, affected: $AFFECTED"
           for r in "$CHANGES" "$BUILD"; do [ "$r" = success ] || exit 1; done
           if [ "$CODE" != false ]; then
+            [ "$MINIFIED" = success ] || exit 1
             [ "$INSTRUMENT" = success ] || exit 1
             [ "$QUICK" = success ] || exit 1
             [ "$LEGS" = success ] || exit 1
+            [ "$APP_LEG" = success ] || exit 1
             [ "$AFFECTED" = success ] || [ "$AFFECTED_WANTED" = false ] || exit 1
           fi
 

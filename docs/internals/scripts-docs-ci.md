@@ -595,12 +595,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   for it (it works out its own answer): the runtime, the test app with its target-28 build, and the Linux
   image with the GHCR BuildKit cache `ghcr.io/aglose/apksim-candidate:buildcache-amd64`. `quick-checks`
   (`scripts/run-quick-checks.py -j 4`) runs after it: add an image-free check to `CHECKS` there, not as a step in
-  `ci.yml`. `instrument-check.py` and `capacity-check.py` have a runner to themselves (`instrument-checks`, beside `build`; `minified`, the test app's R8 build, is there too):
-  they check which processes run at once, which other checks beside them change. Then the `linux` legs, `app`, `serve`,
-  `replay`, `crawl`, `suites` and `options`: what each runs is in
+  `ci.yml`. `instrument-check.py` and `capacity-check.py` have a runner to themselves (`instrument-checks`, after `changes`; `minified`, the test app's R8 build, is there too):
+  they check which processes run at once, which other checks beside them change. Then `linux-app` (`app`, which also waits for `minified`) and the `linux` legs (`serve`,
+  `replay`, `crawl`, `suites` and `options`): what each runs is in
   `scripts/ci-leg.sh`, which runs one on any machine with Docker (`scripts/ci-leg.sh replay`). `affected` runs beside
   them when a change can reach it (all runs on `main`). `linux-smoke`, the required check, passes when `changes`,
-  `build`, `instrument-checks`, `quick-checks` and `linux` did and `affected` did or was skipped.
+  `build`, `minified`, `instrument-checks`, `quick-checks`, `linux` and `linux-app` did and `affected` did or was skipped.
   - `scripts/ci-smoke.sh`'s parts are `app`, `timing`, `device`, `replay`, `crawl`, `evidence` and `serve`;
     `scripts/ci-tests.sh`'s, the androidTest suite with `--instrument`, are `observer`, `suites` and `options`. Both run
     lanes side by side with `run_lanes` (`scripts/ci-lanes.sh`), each writing `lane-*.log` and ending with a `lanes:` line
@@ -708,8 +708,8 @@ What was changed, and what keeps it short:
   sources, so for almost half the pull requests the cache above misses. Everything built together then took up to 7
   minutes, before any leg could start: R8 alone 2.5, and the release lint Gradle runs beside it 2 more. The debug apps take
   1.5 after a change of the app's sources (4 cores, Gradle's own cache filled). So the R8 build is a job of its own
-  beside `build` (`minified`), without the lint, and takes about as long; its cache key leaves out `src/androidTest`,
-  which it does not contain.
+  (`minified`, after `changes`, skipped for docs-only changes), without the lint, and takes about as long; only
+  `linux-app` waits for it, and its cache key leaves out `src/androidTest`, which it does not contain.
 - **Six legs of about the same length.** More, shorter legs wait longer for runners than they save, and each spends half
   a minute fetching the image. A new check goes into a leg with room, beside something that waits; look at the `lanes:`
   lines of a run first. Most checks wait more than they work: the app leg, one session of five minutes for the most part,

@@ -46,9 +46,12 @@ if [[ "${1:-}" == --check ]]; then
   for p in $parts; do
     grep -qx "$p" <<<"$covered" || { echo "ci-leg.sh: no leg runs the part '$p' of ci-smoke.sh or ci-tests.sh" >&2; missing=1; }
   done
-  matrix="$(sed -nE '/^  linux:$/,/^    steps:$/s/^ +leg: \[(.*)\]$/\1/p' .github/workflows/ci.yml | tr -d ' ' | tr ',' '\n' | sort)"
-  [[ -n "$legs" && "$matrix" == "$legs" ]] \
-    || { echo "ci-leg.sh: ci.yml runs the legs" $matrix "but there are" $legs >&2; missing=1; }
+  ci_legs="$({
+    sed -nE '/^  linux:$/,/^    steps:$/s/^ +leg: \[(.*)\]$/\1/p' .github/workflows/ci.yml | tr -d ' ' | tr ',' '\n'
+    sed -nE 's/^ +scripts\/ci-leg\.sh ([a-z]+)([[:space:]].*)?$/\1/p' .github/workflows/ci.yml
+  } | sort)"
+  [[ -n "$legs" && "$ci_legs" == "$legs" ]] \
+    || { echo "ci-leg.sh: ci.yml runs the legs" $ci_legs "but there are" $legs >&2; missing=1; }
   # shellcheck disable=SC2086  # words
   [[ "$missing" == 0 ]] && echo "every part has a leg:" $parts
   exit "$missing"
