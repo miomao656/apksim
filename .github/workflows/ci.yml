@@ -235,7 +235,7 @@ jobs:
     strategy:
       fail-fast: false  # every leg's failures from one run
       matrix:
-        leg: [app, serve, replay, crawl, suites, options]
+        leg: [app, timing, serve, replay, crawl, sweep, suites, options, tools]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -605,7 +605,7 @@ jobs:
         run: scripts/ci-load-image.sh --artifact image-arm64
       - name: Smoke test (${{ matrix.leg }})
         env:
-          SMOKE_PARTS: ${{ fromJSON('{"app":"app minified timing","serve-tests":"serve","device-replay":"device replay","crawl":"crawl evidence"}')[matrix.leg] }}
+          SMOKE_PARTS: ${{ fromJSON('{"app":"app minified timing","serve-tests":"serve share","device-replay":"device replay","crawl":"crawl sweep evidence"}')[matrix.leg] }}
           GAPS_CHECK: strict  # as the x86_64 app leg
           SMOKE_WEBRTC: required
           SMOKE_MINIFIED: required

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Checks scripts/crawl.py on the test app (docs/crawl.md "Check").
 
-Usage: crawl-check.py [--apk APK] [--out DIR] [--quick] [--docker IMAGE] [-j N] [--parallel N] [crawl.py options]
+Usage: crawl-check.py [--apk APK] [--out DIR] [--quick] [--docker IMAGE] [-j N] [--parallel N] [--part walk|sweep]
+                      [crawl.py options]
+
+--part runs half of the checks, for two CI jobs side by side: `walk` is walk 1 and what is compared with it (1, 2, 8, 10,
+13), `sweep` the rest, which walks screens of its own.
 
 1. A walk from the home screen, SecondActivity ("apksim://stack") and the dialogs screen finds the tabs, Trips,
    SecondActivity with its "Deeper" button and every dialog; every screen's path replays and is captured in a
@@ -138,36 +142,8 @@ def graph(doc):
             sorted((e["from"], e["action"], str(e["to"])) for e in doc["edges"]))
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--apk", default=DEFAULT_APK)
-    ap.add_argument("--out", default=os.path.join(ROOT, "work", "crawl-check"))
-    ap.add_argument("--quick", action="store_true")
-    ap.add_argument("--no-sweep", action="store_true", help="skip the resilience sweep checks")
-    ap.add_argument("--docker")
-    ap.add_argument("-j", type=int, default=3)
-    ap.add_argument("--parallel", type=int, default=None, help="independent check groups to run at once (default: 2 with --docker, else 1)")
-    ap.add_argument("--signal-after-timing", default=None, help="touch PATH once the timing-sensitive baseline/seeded walks finish")
-    args, rest = ap.parse_known_args()
-    workers = args.parallel if args.parallel is not None else (2 if args.docker else 1)
-    args.out = os.path.abspath(args.out)
-    if args.docker:
-        global DOCKER
-        os.makedirs(args.out, exist_ok=True)
-        platform = "linux/" + subprocess.run(["docker", "image", "inspect", "-f", "{{.Architecture}}", args.docker],
-                                              stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
-        subprocess.run(["cp", args.apk, os.path.join(args.out, "app.apk")], check=True)
-        DOCKER = (args.docker, platform, args.out)
-    # The default skip list, and the Settings tab's "Play clip": a 3 s clip whose screen changes with how far it has
-    # played, so what a tap after it reaches depends on timing (a freshly launched instance plays later than a warm one).
-    sys.path.insert(0, os.path.dirname(CRAWL))
-    from crawl import DEFAULT_SKIP
-    skip = ["--skip-text", DEFAULT_SKIP, "--skip-text", r"\bplay clip\b"]
-    opts = ["-j", str(args.j)] + (["--max-depth", "2"] if args.quick else []) + skip + rest
-    starts = ["--start", "apksim://composeapp/home", "--start", "apksim://stack", "--start", "apksim://dialogs"]
-    matrix = ["--matrix", "appearance=light,dark"]
-    a_dir, c_dir, d_dir = (os.path.join(args.out, n) for n in ("a", "base", "prepared"))
-
+def walk_1(args, starts, matrix, opts, a_dir):
+    """Checks 1 and 8. Returns the walk's document and screens, and the seconds it and the seeded walk took."""
     # 1
     doc, secs_a, _ = crawl(args.apk, a_dir, *starts, *matrix, *opts)
     screens = doc["screens"]
@@ -240,6 +216,43 @@ def main():
     if args.signal_after_timing:
         with open(args.signal_after_timing, "w") as f:
             f.write("done\n")
+    return doc, screens, secs_a, secs_g
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--apk", default=DEFAULT_APK)
+    ap.add_argument("--out", default=os.path.join(ROOT, "work", "crawl-check"))
+    ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--no-sweep", action="store_true", help="skip the resilience sweep checks")
+    ap.add_argument("--docker")
+    ap.add_argument("-j", type=int, default=3)
+    ap.add_argument("--parallel", type=int, default=None, help="independent check groups to run at once (default: 2 with --docker, else 1)")
+    ap.add_argument("--part", choices=["all", "walk", "sweep"], default="all", help="walk 1 and what is compared with it, or the rest")
+    ap.add_argument("--signal-after-timing", default=None, help="touch PATH once the timing-sensitive baseline/seeded walks finish")
+    args, rest = ap.parse_known_args()
+    workers = args.parallel if args.parallel is not None else (2 if args.docker else 1)
+    args.out = os.path.abspath(args.out)
+    if args.docker:
+        global DOCKER
+        os.makedirs(args.out, exist_ok=True)
+        platform = "linux/" + subprocess.run(["docker", "image", "inspect", "-f", "{{.Architecture}}", args.docker],
+                                              stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+        subprocess.run(["cp", args.apk, os.path.join(args.out, "app.apk")], check=True)
+        DOCKER = (args.docker, platform, args.out)
+    # The default skip list, and the Settings tab's "Play clip": a 3 s clip whose screen changes with how far it has
+    # played, so what a tap after it reaches depends on timing (a freshly launched instance plays later than a warm one).
+    sys.path.insert(0, os.path.dirname(CRAWL))
+    from crawl import DEFAULT_SKIP
+    skip = ["--skip-text", DEFAULT_SKIP, "--skip-text", r"\bplay clip\b"]
+    opts = ["-j", str(args.j)] + (["--max-depth", "2"] if args.quick else []) + skip + rest
+    starts = ["--start", "apksim://composeapp/home", "--start", "apksim://stack", "--start", "apksim://dialogs"]
+    matrix = ["--matrix", "appearance=light,dark"]
+    a_dir, c_dir, d_dir = (os.path.join(args.out, n) for n in ("a", "base", "prepared"))
+
+    doc = screens = secs_a = secs_g = None
+    if args.part != "sweep":
+        doc, screens, secs_a, secs_g = walk_1(args, starts, matrix, opts, a_dir)
 
     # Independent check groups below run concurrently when workers > 1 (Docker CI).
     timings = {"c": 0, "d": 0, "e": 0, "f": 0, "plain": 0, "deps": 0, "dscreens": 0, "h": 0, "k": 0, "s": 0, "u": 0}
@@ -680,14 +693,17 @@ def main():
             check(False, str(e))
 
     # The longest first, so that none is left running alone at the end.
-    tasks = [task_deps, task_stopped]
-    if not args.no_sweep:
-        tasks += [task_sweep]
-    tasks += [task_compare, task_replace, task_signin, task_unstable, task_state]
-    if not args.no_sweep:
-        tasks += [task_sweep_allowed]
-    tasks += [task_prepared_and_unit]
-    if not args.quick:
+    tasks = []
+    if args.part != "sweep":
+        tasks += [task_deps, task_stopped]
+    if args.part != "walk":
+        if not args.no_sweep:
+            tasks += [task_sweep]
+        tasks += [task_compare, task_replace, task_signin, task_unstable, task_state]
+        if not args.no_sweep:
+            tasks += [task_sweep_allowed]
+        tasks += [task_prepared_and_unit]
+    if args.part != "sweep" and not args.quick:
         tasks += [task_nodeps]
     if workers > 1:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
@@ -703,11 +719,12 @@ def main():
         check(rc6 == 0 and f6 == "0" and s6 == sweep_state["recreate"] > 0 and not stale6,
               "an allow-list accepts them: exit 0, the cases skipped, no stale entry",
               f"exit {rc6}, failures {f6}, skipped {s6}, stale {stale6}")
-    without = "" if args.quick else f", without {timings['plain']:.0f} s"
-    print(f"     walk with --record-deps {timings['deps']:.0f} s{without} ({timings['dscreens']} screens)")
+    if args.part != "sweep":
+        without = "" if args.quick else f", without {timings['plain']:.0f} s"
+        print(f"     walk with --record-deps {timings['deps']:.0f} s{without} ({timings['dscreens']} screens)")
 
     # 12: --keep-data with two instances (Mac only)
-    if not DOCKER:
+    if not DOCKER and args.part != "walk":
         ref = state_ref.get("ref")
         state = snapshot.state_dir()
         data = os.path.join(state, "cache", "data", "dev.apksim.composeapp")
@@ -749,11 +766,14 @@ def main():
         for d in (prepared, prepared + ".device"):
             shutil.rmtree(d, ignore_errors=True)
 
-    print(f"timings: walk+captures {secs_a:.0f} s ({len(screens)} screens, {len(doc['edges'])} transitions), "
-          f"compare {timings['c']:.0f} s, prepared {timings['d']:.0f} s, sweep {timings['e']:.0f} s ({timings['f']:.0f} s with an allow-list), "
-          f"seeded walk of one screen {secs_g:.0f} s, walk with --record-deps {timings['deps']:.0f} s{without}, "
-          f"slot walk with a relaunch {timings['h']:.0f} s, kept-data walk on two instances {timings['k']:.0f} s, "
-          f"signed-in walk {timings['s']:.0f} s, unstable seed walk {timings['u']:.0f} s")
+    if args.part != "sweep":
+        print(f"timings: walk+captures {secs_a:.0f} s ({len(screens)} screens, {len(doc['edges'])} transitions), "
+              f"seeded walk of one screen {secs_g:.0f} s, walk with --record-deps {timings['deps']:.0f} s{without}")
+    if args.part != "walk":
+        print(f"timings: compare {timings['c']:.0f} s, prepared {timings['d']:.0f} s, sweep {timings['e']:.0f} s "
+              f"({timings['f']:.0f} s with an allow-list), slot walk with a relaunch {timings['h']:.0f} s, "
+              f"kept-data walk on two instances {timings['k']:.0f} s, signed-in walk {timings['s']:.0f} s, "
+              f"unstable seed walk {timings['u']:.0f} s")
     if failures:
         print(f"crawl-check: {len(failures)} check(s) failed", file=sys.stderr)
         sys.exit(1)

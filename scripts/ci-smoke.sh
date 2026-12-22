@@ -23,9 +23,9 @@ drive() { python3 "$ROOT/scripts/drive.py" "$PORT" "$@"; }
 # pictures: gestures, still frames, a decoder; run it with nothing beside it), minified (the test app's R8 build, where
 # :app:assembleMinified built it), device (network, data slot, APK
 # cache, standby pool and spawn race, memory pressure), replay (replay, bisect, journeys, scenes, coverage, Baseline Profiles,
-# screenshot tests, a skin drawn around the screen), crawl,
-# evidence (a bug's recording to pull request evidence) and serve (with its standby at --max
-# and a read-only cache folder).
+# screenshot tests, a skin drawn around the screen), crawl (the walk of the test app and what is compared with it), sweep
+# (the crawler's other checks), evidence (a bug's recording to pull request evidence), serve (with its standby at --max
+# and a read-only cache folder) and share (a session's viewers, which counts pictures: with nothing beside it).
 part() { [[ " ${SMOKE_PARTS:-all} " == *" all "* || " ${SMOKE_PARTS:-all} " == *" $1 "* ]]; }
 
 # limit SECONDS CMD...: CMD, stopped after SECONDS where coreutils' timeout exists (not on a Mac).
@@ -41,6 +41,8 @@ wait_ping() {  # wait_ping PORT [MAX_TRIES=480]
   done
   return 1
 }
+
+new_token() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$OUT/serve.token"; }  # for apksim serve
 
 wait_health() {  # wait_health PORT TOKEN_FILE [MAX_TRIES=240]
   local p="$1" tf="$2" max="${3:-240}"
@@ -1132,14 +1134,18 @@ run_lanes "replay-basic::replay_lane_basic" "signin-scenes::replay_lane_signin_s
   "journey-skin::replay_lane_journey_skin" "bisect-snap::replay_lane_bisect_snap"
 fi  # replay
 
-if part crawl || part evidence; then
+if part crawl || part sweep || part evidence; then
 CRAWL_TIMING_FLAG="$OUT/.crawl-timing-done"
 rm -f "$CRAWL_TIMING_FLAG"
 crawl_lane_main() {
   trap 'touch "$CRAWL_TIMING_FLAG"' EXIT
   # Automated exploration (scripts/crawl.py, docs/crawl.md) in the image, to depth 2: the tabs, Trips, SecondActivity and the dialogs found,
-  # every path replayed and captured, a second walk giving the same graph, and a changed screen reported against a base launch.
-  python3 "$ROOT/scripts/crawl-check.py" --docker "$IMAGE" --apk "$APK" --out "$OUT/crawl" --quick \
+  # every path replayed and captured, a second walk giving the same graph (`crawl`), and a changed screen reported against
+  # a base launch, the resilience sweep, a sign-in form (`sweep`).
+  local which=all
+  part sweep || which=walk
+  part crawl || which=sweep
+  python3 "$ROOT/scripts/crawl-check.py" --docker "$IMAGE" --apk "$APK" --out "$OUT/crawl" --quick --part "$which" \
     ${CRAWL_PARALLEL:+--parallel "$CRAWL_PARALLEL"} --signal-after-timing "$CRAWL_TIMING_FLAG" | tee "$OUT/crawl-check.log"
 }
 crawl_lane_evidence() {
@@ -1151,10 +1157,10 @@ crawl_lane_evidence() {
   python3 "$ROOT/scripts/pr-evidence-check.py" "$APK" "$OUT/pr-evidence" --image "$IMAGE" | tee "$OUT/pr-evidence-check.log"
 }
 CRAWL_LANES=()
-if part crawl; then CRAWL_LANES+=("crawl::crawl_lane_main"); fi
+if part crawl || part sweep; then CRAWL_LANES+=("crawl::crawl_lane_main"); fi
 if part evidence; then CRAWL_LANES+=("evidence::crawl_lane_evidence"); fi
 run_lanes "${CRAWL_LANES[@]}"
-fi  # crawl, evidence
+fi  # crawl, sweep, evidence
 
 if part serve; then
 (
@@ -1187,7 +1193,7 @@ dump_serve_container() {
 }
 # apksim serve: a token (any address but loopback needs one), only serve's port published, the test app listed.
 SERVE_NAME=apksim-serve-smoke-$$ SERVE_PORT=7402
-head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$OUT/serve.token"
+new_token
 start_serve() {  # start_serve NAME PORT: a server with the options most checks need
   docker run -d --name "$1" --platform "$PLATFORM" -p "127.0.0.1:$2:8080" -v "$OUT:/work" "$IMAGE" \
     serve --bind 0.0.0.0 --token /work/serve.token --apps /work/app.apk --max-upload 64 \
@@ -1281,11 +1287,6 @@ serve_lane_kept() {
     --exec "docker exec $SERVE3_NAME" | tee "$OUT/kept-check.log"
   # An app's restart keeps the inspector's rules and logcat (issue 710): this server runs with both.
   python3 "$ROOT/scripts/restart-check.py" --serve-url "http://127.0.0.1:$SERVE3_PORT" --token "$OUT/serve.token" --inspect | tee "$OUT/restart-check-inspect.log"
-  # Shared sessions: a session's view-only link, its rules, and 40 viewers at once (the limit is 44: one more is refused).
-  # Wait for the other serve lanes so share-check.py's CPU shader FPS check does not run during the 4-way encode peak.
-  after_lanes "$OUT" serve-session serve-page serve-slow serve-standby
-  python3 "$ROOT/scripts/share-check.py" "http://127.0.0.1:$SERVE3_PORT" --token "$OUT/serve.token" --swarm python \
-    --viewers 40 --seconds 6 --server-max 44 | tee "$OUT/share-check.log"
 }
 serve_lane_standby() {
   SERVE4_NAME=apksim-serve-max1-$$ SERVE4_PORT=7405
@@ -1324,4 +1325,19 @@ run_lanes "serve-session::serve_lane_session" "serve-page::serve_lane_page" "ser
   "serve-standby::serve_lane_standby"
 )
 fi  # serve
+
+if part share; then
+(
+# Shared sessions: a session's view-only link, its rules, and 40 viewers at once (the limit is 44: one more is refused).
+# Not in a lane: it counts the frames of the test app's shader, drawn on the CPU (7 a second alone, 1 beside `serve`'s).
+SHARE_NAME=apksim-serve-share-$$ SHARE_PORT=7408
+new_token
+docker run -d --name "$SHARE_NAME" --platform "$PLATFORM" -p "127.0.0.1:$SHARE_PORT:8080" -v "$OUT:/work" "$IMAGE" \
+  serve --bind 0.0.0.0 --token /work/serve.token --apps /work/app.apk --max 1 --allow-share --max-viewers 44 >/dev/null
+trap 'dump_serve_container "$SHARE_NAME" serve-share 0; docker rm -f "$SHARE_NAME" >/dev/null 2>&1 || true' EXIT
+wait_health "$SHARE_PORT" "$OUT/serve.token"
+python3 "$ROOT/scripts/share-check.py" "http://127.0.0.1:$SHARE_PORT" --token "$OUT/serve.token" --swarm python \
+  --viewers 40 --seconds 6 --server-max 44 | tee "$OUT/share-check.log"
+)
+fi  # share
 echo "smoke test passed (parts: ${SMOKE_PARTS:-all})"

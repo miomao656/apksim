@@ -3,7 +3,7 @@
 # scripts/ci-tests.sh, side by side where they do not compare times, and packed so that every leg takes about as long as
 # the others (docs/internals/scripts-docs-ci.md "How long a pull request waits"). Every part must be in a leg:
 # `scripts/ci-leg.sh --check` (a quick check) says which is not, and compares the legs with ci.yml's.
-#   scripts/ci-leg.sh LEG [IMAGE]     app, serve, replay, crawl, suites, options or minified; IMAGE defaults to apksim:ci
+#   scripts/ci-leg.sh LEG [IMAGE]     a leg of `leg` below; IMAGE defaults to apksim:ci
 # The `testapp` artifact's APKs must be in place, adb on the PATH, and SHIPPED_IMAGE the image without filled caches.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,21 +13,19 @@ smoke() {  # smoke PART...: ci-smoke.sh's parts, their files in smoke/ (the firs
     $APKS/uiserver/build/outputs/apk/debug/uiserver-debug.apk
 }
 tests() { scripts/ci-tests.sh "$IMAGE" "$@"; }  # tests PART...: ci-tests.sh's
-replay() { smoke replay; }
-evidence() {  # compares recorded pictures, which a full machine changes: once only the lane that ends lightest is left
-  after_lanes smoke/replay replay-basic signin-scenes journey-skin bisect-snap
-  smoke evidence
-}
-suites() { tests suites; }
+tools() { tests tools; }
 device() { smoke device; }
 leg() {
   case "$1" in
-    app) smoke app; smoke timing ;;
+    app) smoke app; tests observer ;;
+    timing) smoke timing; smoke share ;;
     serve) smoke serve ;;
-    replay) run_lanes replay::replay evidence::evidence ;;
+    replay) smoke replay ;;
     crawl) CRAWL_PARALLEL=4 smoke crawl ;;
-    suites) tests observer; run_lanes suites::suites device::device ;;
+    sweep) CRAWL_PARALLEL=4 smoke sweep; smoke evidence ;;
+    suites) tests suites ;;
     options) tests options ;;
+    tools) run_lanes tools::tools device::device ;;
     minified) smoke minified ;;
     *) echo "ci-leg.sh: no leg '$1'" >&2; exit 2 ;;
   esac
@@ -39,10 +37,9 @@ if [[ "${1:-}" == --check ]]; then
   covered="$(
     smoke() { printf '%s\n' "$@"; }
     tests() { printf '%s\n' "$@"; }
-    after_lanes() { :; }
     run_lanes() { local lane; for lane in "$@"; do ${lane#*::}; done; }
     for l in $legs; do leg "$l"; done | sort -u)"
-  parts="$(sed -nE 's/^if part ([a-z]+)( \|\| part ([a-z]+))?; then$/\1 \3/p' scripts/ci-smoke.sh)
+  parts="$(grep -E '^if part [a-z]+( \|\| part [a-z]+)*; then$' scripts/ci-smoke.sh | grep -oE 'part [a-z]+' | cut -d' ' -f2)
     $(sed -nE 's/^    ([a-z|]+)\) "\$part".*/\1/p' scripts/ci-tests.sh | tr '|' ' ')"
   for p in $parts; do
     grep -qx "$p" <<<"$covered" || { echo "ci-leg.sh: no leg runs the part '$p' of ci-smoke.sh or ci-tests.sh" >&2; missing=1; }

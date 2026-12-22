@@ -302,9 +302,9 @@ An `--jvm -Xmx` of 32 GB or more still turns the cache off (31 GB keeps it).
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests, on `ubuntu-latest` (a change to docs alone
 skips the build and the tests, and a newer push cancels the older run): it fetches the libraries (`gradle deps`),
 compiles the runtime with JDK 24 (`scripts/build.sh` takes `JAVA_HOME` on Linux), builds the test app and the image
-(`scripts/docker-build.sh`) in its `build` job, then runs `quick-checks` (`scripts/run-quick-checks.py`) and six
-`linux` legs (`app`, `serve`, `replay`, `crawl`, `suites`, `options`) side by side, and `linux-minified` for the R8 build. `scripts/ci-leg.sh LEG` runs one: parts
-of `scripts/ci-smoke.sh` (`SMOKE_PARTS`: `app`, `minified`, `timing`, `device`, `replay`, `crawl`, `evidence`, `serve`) and of
+(`scripts/docker-build.sh`) in its `build` job, then runs `quick-checks` (`scripts/run-quick-checks.py`) and nine
+`linux` legs side by side (`app`, `timing`, `serve`, `replay`, `crawl`, `sweep`, `suites`, `options`, `tools`), and `linux-minified` for the R8 build. `scripts/ci-leg.sh LEG` runs one: parts
+of `scripts/ci-smoke.sh` (`SMOKE_PARTS`: `app`, `minified`, `timing`, `device`, `replay`, `crawl`, `sweep`, `evidence`, `serve`, `share`) and of
 `scripts/ci-tests.sh` (the test app's androidTest suite). The smoke test checks the first
 frame, then over the control channel switches to Trips, renames a trip (a SQLite write) and checks the list shows the
 new name, and goes on from there. Screenshots and logs are uploaded as each leg's `smoke-LEG` artifact. `build-arm64`

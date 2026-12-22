@@ -4,11 +4,12 @@
 #   scripts/ci-tests.sh IMAGE PART...
 # observer  a suite with bundles, movies and the recorder against one without: alone, as it compares times
 # suites    the whole suite in one process, and in 3 shards with two tests that end theirs (-e crashOnPurpose), which must
-#           agree; and the test workers (--workers)
+#           agree; the test workers (--workers); and focused runs with an option each (Health Connect, cameras, device
+#           identity, folds...)
 # options   the suite with --realtime-clock, which fails on a machine with no core to spare, beside runs of one process at a
 #           time (UiAutomator's engine, a test that hangs, killed, listeners, granted permissions, target 28, failure
-#           bundles); then focused runs with an option each (Health Connect, cameras, device identity, folds...), the
-#           pre-warmed pool, exit-check and the flake hunter
+#           bundles)
+# tools     the pre-warmed pool, exit-check and the flake hunter
 # From anywhere, with the `testapp` artifact's APKs in place. JUnit XML, lane logs and bundles go to tests/ in the repository.
 # IMAGE may hold the test app's classes translated ahead (scripts/ci-load-image.sh); SHIPPED_IMAGE (default IMAGE) is then
 # the image as released, which the whole suite in one process runs on.
@@ -55,7 +56,8 @@ suite_workers() {  # --workers: two crashes on purpose, recycling, a replay
   python3 scripts/workers-check.py app.apk test.apk --apksim "docker run --rm -v $PWD/tests-workers:/work $IMAGE" \
     --local tests-workers
 }
-suite_sharded_then_workers() { suite_sharded; suite_run_time_code; suite_workers; }
+suite_sharded_then_code() { suite_sharded; suite_run_time_code; }
+suite_workers_then_modes() { suite_workers; modes_device; }
 observer() {  # alone, so that --time-factor 3 compares uncontended runs
   local p=dev.apksim.composeapp
   local classes=$p.MainActivityTest,$p.conformance.ComposeUiConformanceTest,$p.conformance.EspressoConformanceTest,$p.UiAutomatorTest,$p.DialogFocusTest,$p.PopupTouchTest,$p.CoveredWindowsTest,$p.WindowDrawTest,$p.ComposeEspressoIdleTest,$p.conformance.RotationConformanceTest,$p.StackWindowsTest,$p.conformance.Material3ConformanceTest,$p.conformance.ComposeFoundationConformanceTest,$p.FailureBundleTest,$p.FailureBundleEspressoTest,$p.FailureBundleAfterTest,$p.FailureBundleExpectedTest,$p.FailureBundleHandledTest
@@ -64,7 +66,7 @@ observer() {  # alone, so that --time-factor 3 compares uncontended runs
     -- -e timezone America/New_York -e failOnPurpose true -e class "$classes" -- --timezone America/New_York
 }
 suites() {
-  run_lanes "whole::suite_whole" "sharded-workers::suite_sharded_then_workers"
+  run_lanes "whole::suite_whole" "sharded-code::suite_sharded_then_code" "workers-modes::suite_workers_then_modes"
   # In shards: every test once, the same results but for the two.
   python3 - tests/junit.xml tests/junit-sharded.xml <<'EOF'
 import sys, xml.etree.ElementTree as ET
@@ -272,23 +274,25 @@ tools_bundles() {
   python3 scripts/bundle-check.py app.apk test.apk bundle-check --apksim "$INST" --local tests
 }
 options() {
-  local d
-  for d in tests-pool tests-flake; do mkdir -p $d; cp tests/app.apk tests/test.apk $d/; done
   mkdir -p tests28
   cp $APKS/build-t28/outputs/apk/debug/app-t28-debug.apk tests28/app.apk
   cp $APKS/build-t28/outputs/apk/androidTest/debug/app-t28-debug-androidTest.apk tests28/test.apk
   cp $APKS/src/androidTest/network/greeting.har tests/greeting.har
   # The suite on real time mostly waits, and needs a core to spare: beside it two lanes of one process at a time.
   run_lanes "realtime::realtime_suite" "hang-runner::options_hang_then_runner" "uiautomator-bundles::options_uiautomator_then_bundles"
-  run_lanes "device::modes_device" "pool::tools_pool" "flake-hunter::tools_flake_hunter"
+}
+tools() {
+  local d
+  for d in tests-pool tests-flake; do mkdir -p $d; cp tests/app.apk tests/test.apk $d/; done
+  run_lanes "pool::tools_pool" "flake-hunter::tools_flake_hunter"
 }
 options_hang_then_runner() { realtime_hang; modes_runner; }
 options_uiautomator_then_bundles() { modes_uiautomator; tools_bundles; }
 
 for part in "$@"; do
   case "$part" in
-    observer|suites|options) "$part" ;;
-    *) echo "ci-tests.sh: no part '$part' (observer, suites, options)" >&2; exit 2 ;;
+    observer|suites|options|tools) "$part" ;;
+    *) echo "ci-tests.sh: no part '$part' (observer, suites, options, tools)" >&2; exit 2 ;;
   esac
 done
 echo "test runs passed (parts: $*)"

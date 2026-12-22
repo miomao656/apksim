@@ -597,24 +597,30 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`scripts/run-quick-checks.py -j 4`) runs after it: add an image-free check to `CHECKS` there, not as a step in
   `ci.yml`. `instrument-check.py` and `capacity-check.py` have a runner to themselves (`instrument-checks`, after
   `changes`): they check which processes run at once, which other checks beside them change. `minified`, beside `build`,
-  makes the test app's R8 build, and `linux-minified` runs the checks that read it. Then the `linux` legs, `app`, `serve`,
-  `replay`, `crawl`, `suites` and `options`: what each runs is in
+  makes the test app's R8 build, and `linux-minified` runs the checks that read it. Then the `linux` legs, `app`,
+  `timing`, `serve`, `replay`, `crawl`, `sweep`, `suites`, `options` and `tools`: what each runs is in
   `scripts/ci-leg.sh`, which runs one on any machine with Docker (`scripts/ci-leg.sh replay`). `affected` runs beside
   them when a change can reach it (all runs on `main`). `linux-smoke`, the required check, passes when `changes`,
   `build`, `minified`, `instrument-checks`, `quick-checks`, `linux` and `linux-minified` did and `affected` did or was
   skipped as not wanted.
-  - `scripts/ci-smoke.sh`'s parts are `app`, `minified`, `timing`, `device`, `replay`, `crawl`, `evidence` and `serve`;
-    `scripts/ci-tests.sh`'s, the androidTest suite with `--instrument`, are `observer`, `suites` and `options`. Both run
+  - `scripts/ci-smoke.sh`'s parts are `app`, `minified`, `timing`, `device`, `replay`, `crawl` and `sweep`
+    (`crawl-check.py --part walk` and `sweep`), `evidence`, `serve` and `share`; `scripts/ci-tests.sh`'s, the
+    androidTest suite with `--instrument`, are `observer`, `suites`, `options` and `tools`. Both run
     lanes side by side with `run_lanes` (`scripts/ci-lanes.sh`), each writing `lane-*.log` and ending with a `lanes:` line
     of seconds. `ci-leg.sh --check` (a quick check) fails for a part no leg runs and for a leg `ci.yml` does not name.
   - Lanes need host ports of their own: 7400-7410 and 7420-7435 in `app` and `timing`, 7470/7480/7490 in `device`,
-    7491-7498 and 7510 in `replay`, 7402-7406 in `serve`. `drive.py` takes `APKSIM_DRIVE_TRIES`,
+    7491-7498 and 7510 in `replay`, 7402-7406 in `serve`, 7408 in `share`. `drive.py` takes `APKSIM_DRIVE_TRIES`,
     so a probe of a free port skips the 20 s of retries.
-  - What compares times, counts pictures or compares recorded pictures must not share its cores: `timing` and `observer`
-    run alone, `evidence` once one replay lane is left, `serve`'s drag-window and sound checks one after the other before
-    its lanes, and `share-check.py` after the other `serve` lanes finish. A recording replayed on a full machine draws a different frame at its marks ("diverged at point 4"), a
-    decoder draws fewer than it must, tests that follow the real clock miss their deadlines, and `serve`'s drags see
-    4 video frames (the journeys beside its lanes): each happened while the legs were packed.
+  - What compares times or counts pictures must not share its cores: `timing`, `share` and `observer` run alone, and
+    `serve`'s drag-window and sound checks one after the other before its lanes. On a full machine a decoder draws fewer
+    pictures than it must, tests that follow the real clock miss their deadlines, `serve`'s drags see 4 video frames,
+    and the test app's shader, drawn on the CPU, gives `share-check.py` 1 frame a second beside four other sessions
+    instead of 7: each happened while the legs were packed.
+  - A recording's steps wait for `settle` and then 0.4 s, not for a time that is enough on an idle machine (`still` in
+    `replay-check.py`): a replay is compared with the last frame recorded before each step. The sign-in's 0.6 s after
+    each tap kept a text field's label half way through its animation when five lanes shared an arm64 runner, and every
+    replay of it "diverged at point 4" by the same pixels. With the recording held to 0.6 of a core (`docker update
+    --cpus`) the old waits fail each time, the new ones leave no pixel, nor at 0.35.
   `test-cpu-gate` (with the `build` job's image and the anchor's from GHCR, after `linux-smoke`; on pull requests only for
   what most of a test run's CPU goes to, `cpu` in `ci-changes.sh`, on `main` always) runs
   `scripts/test-cpu-gate.py --advisory`: a summary and a warning, never a failure, until about 30 jobs have shown
@@ -624,7 +630,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   hide another shard's absence. `coverage-diff.py` merges even after a failed run, marks it partial and writes the job
   summary and `coverage-diff` artifact. A depth-two checkout includes the base parent of the merge commit the APK came
   from. Checked on a three-shard Mac run and the diff of PR 831 against JaCoCo XML (docs/coverage.md).
-  `build-arm64`, `linux-arm64` (`app`, `serve-tests`, `device-replay`, `crawl`) and `linux-smoke-arm64` (the arm64 image built on an arm64 runner with `buildcache-arm64`, then checked in four parallel legs; on pull requests after `linux-smoke` and only when natives, the image, the Gradle build, a native fixture or the scripts these jobs run change, always on `main`; not required, but `release-checks` is, and it runs every part on the arm64 image when `docker/` or the image's build changes), and
+  `build-arm64`, `linux-arm64` (`app`, `serve-tests`, `device-replay`, `crawl`: all of `ci-smoke.sh`'s parts and the suite) and `linux-smoke-arm64` (the arm64 image built on an arm64 runner with `buildcache-arm64`, then checked in four parallel legs; on pull requests after `linux-smoke` and only when natives, the image, the Gradle build, a native fixture or the scripts these jobs run change, always on `main`; not required, but `release-checks` is, and it runs every part on the arm64 image when `docker/` or the image's build changes), and
   `startup-gate` on an Apple Silicon runner (`macos-15`, or a self-hosted Mac while the `STARTUP_GATE_RUNNER` repository variable is set; caches `work/jdk-24` and the runtime's libraries (`work/lib`, `work/runtime/lib`) on GitHub-hosted runners only, trains the anchor while this commit builds, packages with `APKSIM_PACKAGE_DIR_ONLY=1` to skip tar/untar, snapshots fresh APFS clones of the newly trained homes for `footprint-gate` when both gates name the same anchor release; the Mac's job-started hook, `scripts/runner-job-started.sh`, refuses every other job and forks' pull requests: docs/startup-gate.md). A `changes` job runs the personal-information check and skips the build, test and Mac jobs for a pull request or push to `main` that
   touches only Markdown, `.txt`, `docs/`, `.claude/`, LICENSE or NOTICE, and `startup-gate` for one that touches
   nothing a packaged Mac launch is built from (only the test app, `docker/`, `native/linux/`, CI's check scripts or
@@ -712,13 +718,19 @@ What was changed, and what keeps it short:
   minutes, before any leg could start: R8 alone 2.5, and the release lint Gradle runs beside it 2 more. The debug apps take
   1.5 after a change of the app's sources (4 cores, Gradle's own cache filled). So the R8 build is a job of its own
   beside `build` (`minified`: 5.2 minutes on its first run), without the lint; its cache key leaves out `src/androidTest`,
-  which it does not contain. Only `linux-minified` waits for it, a leg with some ten seconds of checks: those that read the
-  R8 APK.
-- **Six legs of about the same length.** More, shorter legs wait longer for runners than they save, and each spends half
-  a minute fetching the image. A new check goes into a leg with room, beside something that waits; look at the `lanes:`
-  lines of a run first. Most checks wait more than they work: the app leg, one session of five minutes for the most part,
+  which it does not contain. Only `linux-minified` waits for it, a leg with ten seconds of checks.
+- **Nine legs of about the same length.** The longest decides. On GitHub six had 184 to 210 s of checks each; nine have
+  100 to 180 on a slower machine than GitHub's. Each leg also spends about 45 s on its runner's start and on fetching the image, and takes one of the 20
+  places, so a new check goes into a leg with room, beside something that waits: look at the `lanes:` lines of a run first. Most checks wait more than they work: the app leg, one session of five minutes for the most part,
   kept 1.1 of its 4 cores busy, and is now seven sessions beside each other. A check of several independent parts takes one
-  to run (`replay-check.py --part`, `serve-check.py --rejoin-only`), so that its parts can be lanes.
+  to run (`replay-check.py --part`, `crawl-check.py --part`, `serve-check.py --rejoin-only`), so that its parts can be
+  lanes or legs.
+- **`release-checks` is required too**, and a pull request that changes `docker/`, the build action or `release.yml` (17 %
+  of the code changes) waited longest for it: `changes`, `apks`, `image`, then eight minutes for half of the suite with a
+  process per test on x86_64. Now `apks` reads the diff itself, the images are built as `ci.yml` builds them, the legs
+  run on the image with the classes translated (after a promotion `ci-load-image.sh --image` fills them in 12 s), and
+  the suite is in three shards on arm64. On x86_64 a pull request runs a fifth of it: `ci.yml`'s `suites` runs all of it
+  on that image, and in ~60 releases a tag's legs never failed what a pull request's had passed.
 - **Nothing advisory before `linux-smoke`.** `test-cpu-gate`, `visual-diff`, `changed-lines`, `mac-native` and the arm64
   jobs start after it on a pull request; `affected`, `test-cpu-gate` and the arm64 jobs run only for changes that can reach them. A job
   after `linux-smoke` needs `!cancelled()` in its `if:`: without a status function GitHub skips a job when any job it
