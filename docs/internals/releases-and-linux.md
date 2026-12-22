@@ -137,7 +137,9 @@ started at the merge, let alone its legs, can be much faster; a build started *b
   same digests. Measured locally on 0.82.0's files: the tarball re-pack 11 s, byte-identical runs, and the re-packed
   0.82.1 trained and reached its first frame as an installed copy; the image steps against a fake registry seeded with
   0.82.0's manifests. `scripts/promote-release-check.py` (CI quick check) does the same on made-up data.
-- **Alongside notarization**, `check` runs the legs on the released images (pulled by digest) with the candidate's test app.
+- **Alongside notarization**, `check` runs the legs on the released images (pulled by digest) with the candidate's test app:
+  on each architecture the smoke test in six and the androidTest suite in three (a pull request runs one of the
+  x86_64 ones; scripts-docs-ci.md "How long a pull request waits").
   They no longer hold the draft back; in ~60 releases a tag's legs had never failed what a pull request's passed.
   Publishing does not wait for them either: the release skill publishes unless one has already failed, and reports
   their state.
