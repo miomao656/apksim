@@ -1,10 +1,13 @@
 #!/bin/bash
 # What a pull request or push to main changed, as ci.yml's job outputs, so that only the checks it can affect run (a
-# manual run, or a diff that cannot be read, runs all):
+# manual run, or a diff that cannot be read, runs all). A push to main is compared with the last commit of main whose run
+# passed, not with the push before it: main's runs cancel each other, and what a cancelled one left unchecked is the next
+# one's to check. The outputs:
 # - code: anything but docs and text files (Markdown, .txt, docs/, licence and notice files, .claude/). Without it no
 #   job runs but `linux-smoke`, which still holds the privacy check.
 # - startup: anything a packaged Mac launch is built from or reads (not the test app, the Linux image, Linux-only
 #   natives, CI's own check scripts or Python tools: the gate launches the anchor's test app). Else no Mac runner.
+#   (scripts/relocate-libs.java is no tool: build.sh makes work/runtime/lib with it.)
 # - arm64: on pull requests, what can differ on arm64 Linux (natives, the image, the Gradle build, the Linux build
 #   action, the native fixtures) and the scripts its jobs run; on main, every code change runs arm64.
 # - loader: on pull requests, what the Mac's ELF loader and bionic shim are made of and tested with (native/, the
@@ -15,11 +18,13 @@
 #   framework jar, the Robolectric copies, the test runner, the image's recipe) and the gate itself: `test-cpu-gate`, which is
 #   advisory, runs for those; on main, every code change runs it.
 # - app: whether the test app's own sources changed (what `changed-lines` reports on).
-#   scripts/ci-changes.sh EVENT REF BASE HEAD   (writes to $GITHUB_OUTPUT)
+# - base: on a push to main, the commit it was compared with (empty when none was found: everything runs).
+#   scripts/ci-changes.sh EVENT REF BASE HEAD   (writes to $GITHUB_OUTPUT; BASE is a pull request's; GH_TOKEN with
+#                                                actions: read for main's; GREEN_BASE=SHA in place of asking)
 #   scripts/ci-changes.sh --files < LIST        (prints them for a pull request that changed the files on stdin)
 set -euo pipefail
 code=true startup=true arm64=true loader=true affected=true cpu=true app=true
-files="" pr=""
+files="" pr="" base=""
 if [[ "$1" == --files ]]; then
   files="$(cat)" pr=1
 else
@@ -27,8 +32,15 @@ else
   if [[ "$EVENT" == pull_request ]]; then
     pr=1
     files="$(git diff --no-renames --name-only "$BASE...$HEAD_SHA")"
-  elif [[ "$EVENT" == push && "$REF" == refs/heads/main && -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-    files="$(git diff --no-renames --name-only "$BASE..$HEAD_SHA")"
+  elif [[ "$EVENT" == push && "$REF" == refs/heads/main ]]; then
+    runs="repos/${GITHUB_REPOSITORY:-}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1"
+    base="${GREEN_BASE-$(gh api "$runs" --jq '.workflow_runs[0].head_sha // empty' || true)}"
+    if [[ "$base" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$base" "$HEAD_SHA" 2>/dev/null; then
+      files="$(git diff --no-renames --name-only "$base..$HEAD_SHA")"
+    else
+      echo "no passed run of main to compare with ('$base'): everything runs" >&2
+      base=""
+    fi
   fi
 fi
 docs='(\.md|\.txt)$|^docs/|^\.claude/|^website/|^scripts/docs-site\.py$|^\.github/workflows/docs\.yml$|^(LICENSE|NOTICE)(\.md|\.txt)?$'
@@ -41,7 +53,7 @@ if [[ -n "$files" ]]; then
   has() { grep -qE "$1" <<<"$files"; }
   grep -qvE "$docs" <<<"$files" || code=false
   mac="$(grep -vE "$docs" <<<"$files" | grep -vE "$linux_only" || true)"
-  [[ -n "$mac" ]] || has '^scripts/(startup|footprint)-gate' || startup=false
+  [[ -n "$mac" ]] || has '^scripts/((startup|footprint)-gate|relocate-libs\.java$)' || startup=false
   has '^testapks/composeapp/app/src/main/' || app=false
   if [[ -n "$pr" ]]; then
     has "$arm" || arm64=false
@@ -50,4 +62,4 @@ if [[ -n "$files" ]]; then
     has "$cpu_re" || cpu=false
   fi
 fi
-for o in code startup arm64 loader affected cpu app; do echo "$o=${!o}"; done | tee -a "${GITHUB_OUTPUT:-/dev/null}"
+for o in code startup arm64 loader affected cpu app base; do echo "$o=${!o}"; done | tee -a "${GITHUB_OUTPUT:-/dev/null}"

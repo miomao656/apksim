@@ -20,7 +20,8 @@ cp "$APK" "$OUT/app.apk"
 drive() { python3 "$ROOT/scripts/drive.py" "$PORT" "$@"; }
 # SMOKE_PARTS (space-separated; default all) runs only some parts, as CI's parallel legs do: app (one instance driven
 # over the control channel, the adb device, --activity, the camera, crashes and exits), timing (what compares times or counts
-# pictures: gestures, still frames, a decoder; run it with nothing beside it), device (network, data slot, APK
+# pictures: gestures, still frames, a decoder; run it with nothing beside it), minified (the test app's R8 build, where
+# :app:assembleMinified built it), device (network, data slot, APK
 # cache, standby pool and spawn race, memory pressure), replay (replay, bisect, journeys, scenes, coverage, Baseline Profiles,
 # screenshot tests, a skin drawn around the screen), crawl,
 # evidence (a bug's recording to pull request evidence) and serve (with its standby at --max
@@ -554,8 +555,10 @@ echo "Sensors: $count; at rest$rest; light$light0 -> $light1; proximity$prox; ro
    && "$prox" == ': 0.00, n=2' && "$turned" == ': 9.81 0.00 0.00, n='* && "$flat" == ': 0.00 0.00 9.81, n='* ]] \
   || { echo "the sensors did not deliver, follow the rotation or follow the sensor command" >&2; exit 1; }
 # A screen that registers listeners but does not redraw settles (the sensors' ticks are not work that changes the screen).
-drive 'back' 'open apksim://sensors?redraw=0' 'wait 1500' 'settle 5000 300' | tail -1 | grep -q 'settled in' \
-  || { echo "a screen with sensor listeners never settled" >&2; exit 1; }
+# (A wait after each `back` here: it is input, dispatched a turn later, and an `open` read in the same turn goes first.
+# Back then closed the new screen, and the old one, redrawing for ever, stayed.)
+quiet="$(drive 'back' 'wait 500' 'open apksim://sensors?redraw=0' 'wait 1500' 'settle 5000 300' | tail -1)"
+[[ "$quiet" == *'settled in'* ]] || { echo "a screen with sensor listeners never settled: $quiet" >&2; exit 1; }
 # Device kinds: what an emulator of each lists (a TV none, a watch adds heart rate, a desktop has no proximity or steps).
 kinds=""
 drive 'sensor light on' >/dev/null
@@ -731,38 +734,6 @@ sysfs_seen="$(grep -o 'text="sysfs: [a-z0-9]*"' <<<"$sysfs_out" | tr -d '"' | se
 echo "sysfs: $sysfs_seen"
 [[ "$sysfs_seen" == "sysfs: 1 sysfs: 0 sysfs: missing " ]] && grep -q 'sysfs /etc/passwd 1 -> error' <<<"$sysfs_out" \
   || { echo "--sysfs or the sysfs command did not reach the app's FileReader" >&2; echo "$sysfs_out" >&2; cat "$OUT/sysfs.log" >&2; exit 1; }
-
-# The same inspection on the test app's R8 build (ci.yml's `minified` job, :app:assembleMinified): Compose's
-# classes are renamed there, so the tree must come from accessibility and say so, and nothing may fail.
-MINIFIED="$(dirname "$APK")/../minified/app-minified.apk"
-if [[ -f "$MINIFIED" ]]; then
-  MIN_PORT=7409 MIN_NAME=$NAME-minified
-  cp "$MINIFIED" "$OUT/app-minified.apk"
-  # Its baseline profile, as the reader sees it (scripts/check-baseline-profile.sh has the other half, without an APK).
-  docker run --rm --platform "$PLATFORM" -v "$OUT:/work" --entrypoint bash "$SHIPPED_IMAGE" -c '
-    cd /opt/apksim/work && java -Xmx128m -Dapksim.cacheRoot=/tmp/cache \
-      -cp "apksim.jar:$(ls runtime/lib/*.jar | tr "\n" ":")" dev.apksim.BaselineProfileCheck /work/app-minified.apk'
-  trap 'docker logs "$MIN_NAME" > "$OUT/minified.log" 2>&1 || true; docker rm -f "$MIN_NAME" >/dev/null 2>&1 || true' EXIT
-  docker run -d --name "$MIN_NAME" --platform "$PLATFORM" -p "127.0.0.1:$MIN_PORT:$MIN_PORT" -v "$OUT:/work" "$SHIPPED_IMAGE" \
-    --control "$MIN_PORT" --control-bind 0.0.0.0 app-minified.apk >/dev/null
-  wait_ping "$MIN_PORT" || { echo "minified instance never answered" >&2; exit 1; }
-  python3 "$ROOT/scripts/drive.py" "$MIN_PORT" 'wait 3000' >/dev/null
-  python3 "$ROOT/scripts/ui-inspect-check.py" "$MIN_PORT" --minified \
-    || { docker logs "$MIN_NAME" > "$OUT/minified.log" 2>&1 || true; tail -30 "$OUT/minified.log" >&2; exit 1; }
-  # Its first launch (the shipped image keeps no class cache) reads the build's baseline profile (AppClasses.queueProfile):
-  # the profile the Android Gradle plugin writes for an R8 build is found, parsed and matched to its DEX file. (The
-  # test app's has its libraries' rules alone, not its activity, so it does not steer the translation.)
-  docker logs "$MIN_NAME" > "$OUT/minified.log" 2>&1 || true
-  grep -q 'baseline profile: [1-9][0-9]* classes' "$OUT/minified.log" \
-    || { echo "the minified build's baseline profile was not read (AppClasses.queueProfile)" >&2; tail -30 "$OUT/minified.log" >&2; exit 1; }
-  python3 "$ROOT/scripts/drive.py" "$MIN_PORT" quit >/dev/null 2>&1 || true
-  docker rm -f "$MIN_NAME" >/dev/null 2>&1 || true
-  trap '' EXIT
-elif [[ "${SMOKE_MINIFIED:-}" == required ]]; then  # ci.yml's legs: a lost artifact path must not pass as "skipped"
-  echo "no $MINIFIED: ci.yml's minified job builds it (:app:assembleMinified), its artifact goes to the app leg" >&2; exit 1
-else
-  echo "ui-inspect-check --minified: skipped (no $MINIFIED: gradlew :app:assembleMinified builds it)"
-fi
 }
 
 app_camera_and_webrtc() {
@@ -908,6 +879,43 @@ run_lanes "inspect::app_session_inspect" "windows::app_session_windows" "activit
   "aux::app_aux_containers" "camera::app_camera_and_webrtc" "crashes::app_crashes_and_exits"
 fi  # app
 
+if part minified; then
+app_minified() {
+# The UI inspection (app_session_inspect) on the test app's R8 build (`gradlew :app:assembleMinified`): Compose's classes
+# are renamed there, so the tree must come from accessibility and say so, and nothing may fail.
+MINIFIED="$(dirname "$APK")/../minified/app-minified.apk"
+if [[ -f "$MINIFIED" ]]; then
+  MIN_PORT=7409 MIN_NAME=$NAME-minified
+  cp "$MINIFIED" "$OUT/app-minified.apk"
+  # Its baseline profile, as the reader sees it (scripts/check-baseline-profile.sh has the other half, without an APK).
+  docker run --rm --platform "$PLATFORM" -v "$OUT:/work" --entrypoint bash "$SHIPPED_IMAGE" -c '
+    cd /opt/apksim/work && java -Xmx128m -Dapksim.cacheRoot=/tmp/cache \
+      -cp "apksim.jar:$(ls runtime/lib/*.jar | tr "\n" ":")" dev.apksim.BaselineProfileCheck /work/app-minified.apk'
+  trap 'docker logs "$MIN_NAME" > "$OUT/minified.log" 2>&1 || true; docker rm -f "$MIN_NAME" >/dev/null 2>&1 || true' EXIT
+  docker run -d --name "$MIN_NAME" --platform "$PLATFORM" -p "127.0.0.1:$MIN_PORT:$MIN_PORT" -v "$OUT:/work" "$SHIPPED_IMAGE" \
+    --control "$MIN_PORT" --control-bind 0.0.0.0 app-minified.apk >/dev/null
+  wait_ping "$MIN_PORT" || { echo "minified instance never answered" >&2; exit 1; }
+  python3 "$ROOT/scripts/drive.py" "$MIN_PORT" 'wait 3000' >/dev/null
+  python3 "$ROOT/scripts/ui-inspect-check.py" "$MIN_PORT" --minified \
+    || { docker logs "$MIN_NAME" > "$OUT/minified.log" 2>&1 || true; tail -30 "$OUT/minified.log" >&2; exit 1; }
+  # Its first launch (the shipped image keeps no class cache) reads the build's baseline profile (AppClasses.queueProfile):
+  # the profile the Android Gradle plugin writes for an R8 build is found, parsed and matched to its DEX file. (The
+  # test app's has its libraries' rules alone, not its activity, so it does not steer the translation.)
+  docker logs "$MIN_NAME" > "$OUT/minified.log" 2>&1 || true
+  grep -q 'baseline profile: [1-9][0-9]* classes' "$OUT/minified.log" \
+    || { echo "the minified build's baseline profile was not read (AppClasses.queueProfile)" >&2; tail -30 "$OUT/minified.log" >&2; exit 1; }
+  python3 "$ROOT/scripts/drive.py" "$MIN_PORT" quit >/dev/null 2>&1 || true
+  docker rm -f "$MIN_NAME" >/dev/null 2>&1 || true
+  trap '' EXIT
+elif [[ "${SMOKE_MINIFIED:-}" == required ]]; then  # CI: a lost artifact path must not pass as "skipped"
+  echo "no $MINIFIED: ci.yml's minified job builds it (:app:assembleMinified)" >&2; exit 1
+else
+  echo "ui-inspect-check --minified: skipped (no $MINIFIED: gradlew :app:assembleMinified builds it)"
+fi
+}
+run_lanes "minified::app_minified"
+fi  # minified
+
 if part timing; then
 # Timing-sensitive checks, with nothing beside them, so that VelocityTracker, still-frame timing, drag determinism
 # and the pictures a decoder draws in a second are never perturbed by another container's start.
@@ -957,13 +965,13 @@ acc_n() {
 }
 drive 'open apksim://sensors' 'wait 2500' >/dev/null
 n0="$(acc_n)"; drive 'wait 2000' >/dev/null; n1="$(acc_n)"
-drive back 'open apksim://sensors?rate=game&thread=bg' 'wait 1500' >/dev/null
+drive back 'wait 500' 'open apksim://sensors?rate=game&thread=bg' 'wait 1500' >/dev/null
 b0="$(acc_n)"; drive 'wait 2000' >/dev/null; b1="$(acc_n)"
 echo "Sensor rates: UI $((n1 - n0)) in 2 s (15 Hz: 30), GAME on a HandlerThread $((b1 - b0)) in 2 s (50 Hz: 100)"
 (( n1 - n0 >= 24 && n1 - n0 <= 36 && b1 - b0 >= 85 && b1 - b0 <= 115 )) \
   || { echo "the sensors did not run at the rate asked" >&2; exit 1; }
 # An AlphaAnimation of 300 ms ends after its 300 ms (issue 475; the rest of it is in the settle session).
-out=$(drive back 'open apksim://view-animations' 'wait 1500' 'tap-text Fade' 'settle 15000 150' 'nodes')
+out=$(drive back 'wait 500' 'open apksim://view-animations' 'wait 1500' 'tap-text Fade' 'settle 15000 150' 'nodes')
 grep -q 'fade: ended after [3-6][0-9][0-9] ms' <<<"$out" \
   || { echo "an AlphaAnimation of 300 ms did not end after about 300 ms: $out" >&2; exit 1; }
 drive back 'wait 500' >/dev/null

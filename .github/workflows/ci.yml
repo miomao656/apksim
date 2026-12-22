@@ -3,7 +3,8 @@
 # DEX translator on R8 and D8 fixtures, call sites, pacing...) after it. The `linux` legs load that image and run, side by
 # side, the test app headless in it (scripts/ci-smoke.sh, split by SMOKE_PARTS) and its androidTest suite with
 # --instrument (scripts/ci-tests.sh; JUnit XML in the artifacts); `affected` checks test-impact selection and balanced
-# shards (scripts/affected-check.py) when a change can reach them. `linux-smoke`, the required check, passes when all of
+# shards (scripts/affected-check.py) when a change can reach them. Beside `build` run `minified` (the test app through R8,
+# checked in `linux-minified`) and `instrument-checks` (instrument.py against a stand-in). `linux-smoke`, the required check, passes when all of
 # them did, and holds the privacy check's result.
 # What a pull request has to wait for is kept short (docs/internals/scripts-docs-ci.md "How long a pull request waits"):
 # a leg takes ~3 minutes, a new check goes where there is room, and what is advisory, or belongs to no required check,
@@ -53,13 +54,15 @@ jobs:
       loader: ${{ steps.diff.outputs.loader }}
       cpu: ${{ steps.diff.outputs.cpu }}
       app: ${{ steps.diff.outputs.app }}
+      affected: ${{ steps.diff.outputs.affected }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # the diff, and the privacy check reads every new commit
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}  # main's last passed run
+          BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci-changes.sh "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$BASE" "$HEAD_SHA"
       # Personal information (the owner's apps, employer, servers, emails) must never reach the repo. The terms are
@@ -69,7 +72,7 @@ jobs:
           PRIVATE_DENYLIST: ${{ secrets.PRIVATE_DENYLIST }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || steps.diff.outputs.base || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.head_ref || github.ref_name }}
         run: |
@@ -99,6 +102,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
+      actions: read  # scripts/ci-changes.sh
       contents: read
       packages: write  # GHCR BuildKit cache (written on push to main only)
     outputs:
@@ -113,7 +117,7 @@ jobs:
           fetch-depth: 0  # the diff
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci-changes.sh "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$BASE" "$HEAD_SHA"
       # With the same app targeting SDK 28 (app/build-t28/, docs/conformance.md): ci-tests.sh's `options` runs the
@@ -125,6 +129,7 @@ jobs:
           target-28: 'true'
           flatten: 'false'
           while-compiling: scripts/ci-builder.sh "$CACHE_REF"
+          after-runtime: scripts/docker-build.sh --prebuild --platform linux/amd64 --cache-from "type=registry,ref=$CACHE_REF"
       - uses: actions/upload-artifact@v4
         if: steps.diff.outputs.code != 'false'
         with:
@@ -157,20 +162,29 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # The test app through R8, which takes as long as all of `build` when the app changed (else it comes from the cache, in
-  # half a minute). Only `linux-app` waits for it, so R8 holds up no other leg; docs-only changes skip it.
+  # The test app through R8, which takes longer than all of `build` when the app changed (else it comes from the cache, in
+  # half a minute). Only `linux-minified` waits for it. As `build`, it starts at once and reads for itself whether there is
+  # code to build.
   minified:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the diff
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/ci-changes.sh "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$BASE" "$HEAD_SHA"
       - uses: ./.github/actions/linux-build
+        if: steps.diff.outputs.code != 'false'
         with:
           runtime: 'false'
           minified: 'true'
       - uses: actions/upload-artifact@v4
+        if: steps.diff.outputs.code != 'false'
         with:
           name: minified
           path: testapks/composeapp/app/build/outputs/apk/minified
@@ -210,8 +224,7 @@ jobs:
         run: python3 scripts/run-quick-checks.py -j 4
 
   # The image checks, in legs that each share a runner's cores among checks that do not compare times. What a leg runs is
-  # in scripts/ci-leg.sh, which also runs one on any machine with Docker. `linux-app` runs the `app` leg below so only it
-  # waits for `minified`.
+  # in scripts/ci-leg.sh, which also runs one on any machine with Docker.
   linux:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.code != 'false' }}
@@ -220,7 +233,7 @@ jobs:
     strategy:
       fail-fast: false  # every leg's failures from one run
       matrix:
-        leg: [serve, replay, crawl, suites, options]
+        leg: [app, serve, replay, crawl, suites, options]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -263,12 +276,56 @@ jobs:
             tests/observer-gate/**
             tests28/junit.xml
 
-  # The `app` leg alone: the only leg that reads `minified`, so R8 holds up no other leg.
-  linux-app:
+  # The test app with three source files broken, for `affected`: built beside `build`, so that nobody waits for it.
+  affected-apks:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code != 'false' && needs.changes.outputs.affected != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the broken test app
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+        run: python3 scripts/affected-check.py --build-broken "$RUNNER_TEMP/broken"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: affected-apks
+          path: ${{ runner.temp }}/broken
+          retention-days: 1
+
+  # Test impact (docs/affected-tests.md): record the suite, run it with source files broken in shards balanced by the
+  # times just recorded, and check that the tests --affected-by picks for each file include every test its break fails
+  # and leave others out. On a pull request only when it changes what this exercises (scripts/ci-changes.sh `affected`).
+  affected:
+    needs: [build, affected-apks]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.affected-apks.result == 'success' && needs.build.outputs.code != 'false' && needs.build.outputs.affected != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: testapp
+          path: testapks/composeapp
+      - name: Load the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-load-image.sh --artifact image
+      - uses: actions/download-artifact@v4
+        with:
+          name: affected-apks
+          path: ${{ runner.temp }}/broken
+      - name: Affected tests and balanced shards
+        run: python3 scripts/affected-check.py --image apksim:ci --broken "$RUNNER_TEMP/broken"
+
+  # The leg that reads the R8 build (half a minute of checks): a job of its own, so that no other leg waits for R8.
+  linux-minified:
     needs: [build, minified]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.minified.result == 'success' && needs.build.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -283,65 +340,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-load-image.sh --artifact image
-      - name: Checks (app)
+      - name: Checks (minified)
         env:
           SHIPPED_IMAGE: apksim:shipped
         run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          scripts/ci-leg.sh app apksim:ci
+          scripts/ci-leg.sh minified apksim:ci
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smoke-app
+          name: smoke-minified
           if-no-files-found: ignore
-          path: |
-            smoke/*.log
-            smoke/*/*.png
-            smoke/*/*.log
-            smoke/*/serve*-sessions/**
-            smoke/*/serve*-hs_err/**
-            smoke/*/network/*.log
-            smoke/*/network/rec.har
-            smoke/*/snapshots/*.log
-            smoke/*/snapshots/*/report.html
-            smoke/*/snapshots/*/results.json
-            smoke/*/snapshots/*/actual/**
-            smoke/*/snapshots/*/golden/**
-            smoke/*/snapshots/*/diff/**
-            tests/junit*.xml
-            tests/lane-*.log
-            tests/bundle-check/**
-            tests/observer-gate/**
-            tests28/junit.xml
-
-  # Test impact (docs/affected-tests.md): record the suite, break source files and rebuild it, and check that the tests
-  # --affected-by picks for each include every test its break fails and leave others out; then balanced shards. On a pull
-  # request only when it changes what this exercises (scripts/ci-changes.sh `affected`).
-  affected:
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.code != 'false' && needs.build.outputs.affected != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: testapp
-          path: testapks/composeapp
-      - name: Load the image
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-load-image.sh --artifact image
-      - uses: gradle/actions/setup-gradle@v4  # the Gradle cache, for affected-check's rebuilds of the test app
-      - name: Affected tests and balanced shards
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}  # Gradle, for the rebuilds
-        run: python3 scripts/affected-check.py --image apksim:ci
+          path: smoke/*/*.log
 
   # The required check (the ruleset names it): passes when `changes` (with the privacy check) passed and, for a code
-  # change, the build, quick-checks and every leg did (`affected` may be skipped: the change cannot reach it). A docs-only change needs only the privacy check.
+  # change, both builds, instrument-checks, quick-checks and every leg did. `affected` may be skipped when the change
+  # cannot reach it, not because `affected-apks` failed. A docs-only change needs only the privacy check.
   linux-smoke:
-    needs: [changes, build, minified, instrument-checks, quick-checks, linux, linux-app, affected]
+    needs: [changes, build, minified, instrument-checks, quick-checks, linux, linux-minified, affected]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -355,18 +370,18 @@ jobs:
           INSTRUMENT: ${{ needs.instrument-checks.result }}
           QUICK: ${{ needs.quick-checks.result }}
           LEGS: ${{ needs.linux.result }}
-          APP_LEG: ${{ needs.linux-app.result }}
+          MINIFIED_LEG: ${{ needs.linux-minified.result }}
           AFFECTED: ${{ needs.affected.result }}
           AFFECTED_WANTED: ${{ needs.build.outputs.affected }}
         run: |
-          echo "changes and privacy: $CHANGES, code change: ${CODE:-unknown}, build: $BUILD, minified: $MINIFIED, instrument-checks: $INSTRUMENT, quick-checks: $QUICK, legs: $LEGS, app leg: $APP_LEG, affected: $AFFECTED"
+          echo "changes and privacy: $CHANGES, code change: ${CODE:-unknown}, build: $BUILD, minified: $MINIFIED, instrument-checks: $INSTRUMENT, quick-checks: $QUICK, legs: $LEGS, minified leg: $MINIFIED_LEG, affected: $AFFECTED"
           for r in "$CHANGES" "$BUILD"; do [ "$r" = success ] || exit 1; done
           if [ "$CODE" != false ]; then
             [ "$MINIFIED" = success ] || exit 1
             [ "$INSTRUMENT" = success ] || exit 1
             [ "$QUICK" = success ] || exit 1
             [ "$LEGS" = success ] || exit 1
-            [ "$APP_LEG" = success ] || exit 1
+            [ "$MINIFIED_LEG" = success ] || exit 1
             [ "$AFFECTED" = success ] || [ "$AFFECTED_WANTED" = false ] || exit 1
           fi
 
@@ -588,7 +603,7 @@ jobs:
         run: scripts/ci-load-image.sh --artifact image-arm64
       - name: Smoke test (${{ matrix.leg }})
         env:
-          SMOKE_PARTS: ${{ fromJSON('{"app":"app timing","serve-tests":"serve","device-replay":"device replay","crawl":"crawl evidence"}')[matrix.leg] }}
+          SMOKE_PARTS: ${{ fromJSON('{"app":"app minified timing","serve-tests":"serve","device-replay":"device replay","crawl":"crawl evidence"}')[matrix.leg] }}
           GAPS_CHECK: strict  # as the x86_64 app leg
           SMOKE_WEBRTC: required
           SMOKE_MINIFIED: required
@@ -726,6 +741,31 @@ jobs:
       - name: Keep the Mac awake
         if: runner.environment == 'self-hosted'
         run: nohup caffeinate -dims -t 3600 >/dev/null 2>&1 &
+      # In the background, while the caches are fetched and this commit is built: the anchor's download, then its training
+      # (both sides train on the benchmark APK, below), out of the build's way. "Train both startup caches" waits for its
+      # exit status, prints its log and fails when it failed.
+      - name: Fetch the anchor release and train it, in the background
+        env:
+          ANCHOR_INPUT: ${{ inputs.startup_anchor }}
+        run: |
+          ANCHOR="${ANCHOR_INPUT:-$(python3 -c 'import json; print(json.load(open("scripts/startup-gate.json"))["anchor"])')}"
+          V="${ANCHOR#v}"
+          D="$RUNNER_TEMP/anchor"
+          ANCHOR_DIR="$RUNNER_TEMP/inst/apksim-$V-macos-arm64"
+          BENCH_APK="$D/apksim-testapp-$V.apk"
+          { echo "ANCHOR=$ANCHOR"; echo "ANCHOR_DIR=$ANCHOR_DIR"; echo "BENCH_APK=$BENCH_APK"; } >> "$GITHUB_ENV"
+          mkdir -p "$D" "$RUNNER_TEMP/inst"
+          rm -f "$RUNNER_TEMP/anchor-trained"
+          export ANCHOR V D ANCHOR_DIR BENCH_APK
+          nohup bash -c '
+            trap "echo \$? > \"$RUNNER_TEMP/anchor-trained\"" EXIT
+            set -euo pipefail
+            gh release download "$ANCHOR" -R "$GITHUB_REPOSITORY" -D "$D" \
+              -p "apksim-$V-macos-arm64.tar.gz" -p "apksim-testapp-$V.apk" -p SHA256SUMS
+            (cd "$D" && shasum -a 256 -c SHA256SUMS)
+            tar -xzf "$D/apksim-$V-macos-arm64.tar.gz" -C "$RUNNER_TEMP/inst"
+            APKSIM_STANDBY=0 APKSIM_HOME="$RUNNER_TEMP/state-anchor" nice -n 10 "$ANCHOR_DIR/apksim" --train --headless "$BENCH_APK"
+          ' > "$RUNNER_TEMP/anchor-train.log" 2>&1 &
       - name: Cache JDK 24
         uses: actions/cache@v4
         if: runner.environment == 'github-hosted'
@@ -742,24 +782,6 @@ jobs:
             work/lib
             work/runtime/lib
           key: apksim-libs-v1-${{ hashFiles('build.gradle.kts', 'settings.gradle.kts', 'scripts/relocate-libs.java', '.github/actions/linux-build/action.yml') }}
-      - name: Fetch the anchor release
-        env:
-          ANCHOR_INPUT: ${{ inputs.startup_anchor }}
-        run: |
-          ANCHOR="${ANCHOR_INPUT:-$(python3 -c 'import json; print(json.load(open("scripts/startup-gate.json"))["anchor"])')}"
-          V="${ANCHOR#v}"
-          D="$RUNNER_TEMP/anchor"
-          mkdir -p "$D" "$RUNNER_TEMP/inst"
-          gh release download "$ANCHOR" -R "$GITHUB_REPOSITORY" -D "$D" \
-            -p "apksim-$V-macos-arm64.tar.gz" -p "apksim-testapp-$V.apk" -p SHA256SUMS
-          (cd "$D" && shasum -a 256 -c SHA256SUMS)
-          tar -xzf "$D/apksim-$V-macos-arm64.tar.gz" -C "$RUNNER_TEMP/inst"
-          { echo "ANCHOR=$ANCHOR"; echo "ANCHOR_DIR=$RUNNER_TEMP/inst/apksim-$V-macos-arm64"
-            echo "BENCH_APK=$D/apksim-testapp-$V.apk"; } >> "$GITHUB_ENV"
-          # Its training goes on while this commit is built (both sides train on the benchmark APK, below).
-          APKSIM_STANDBY=0 APKSIM_HOME="$RUNNER_TEMP/state-anchor" nohup bash -c \
-            '"$0" --train --headless "$1"; echo "$?" > "$2"' "$RUNNER_TEMP/inst/apksim-$V-macos-arm64/apksim" \
-            "$D/apksim-testapp-$V.apk" "$RUNNER_TEMP/anchor-trained" > "$RUNNER_TEMP/anchor-train.log" 2>&1 &
       - name: Sandbox writes (nothing that runs outside the sandbox is writable from it)
         run: scripts/check-sandbox-writes.sh
       # As release.yml's package job: no training here, both sides train below the same way. With no Android SDK in
@@ -785,7 +807,7 @@ jobs:
         run: |
           set -euo pipefail
           APKSIM_STANDBY=0 APKSIM_HOME="$RUNNER_TEMP/state-head" "$HEAD_DIR/apksim" --train --headless "$BENCH_APK"
-          for _ in $(seq 1 600); do [ -s "$RUNNER_TEMP/anchor-trained" ] && break; sleep 0.5; done
+          for _ in $(seq 1 1200); do [ -s "$RUNNER_TEMP/anchor-trained" ] && break; sleep 0.25; done
           cat "$RUNNER_TEMP/anchor-train.log"
           [ "$(cat "$RUNNER_TEMP/anchor-trained")" = 0 ]
           # Snapshot untouched copies of the newly trained homes before Startup gate populates class caches and slots,
@@ -835,9 +857,9 @@ jobs:
             --apk "$MEM_APK" --base-name "$MEM_ANCHOR" --head-name "${GITHUB_SHA::7}" --json footprint-gate.json \
             --summary "$GITHUB_STEP_SUMMARY"
       # The gate stops its standbys itself; a cancelled or failed run may not have. A self-hosted Mac keeps running
-      # after the job, and a standby would idle there for an hour.
+      # after the job, and a standby would idle there for an hour (GitHub's machines are thrown away).
       - name: Stop standbys
-        if: always()
+        if: ${{ always() && runner.environment == 'self-hosted' }}
         run: |
           [ -z "$ANCHOR_DIR" ] || APKSIM_HOME="$RUNNER_TEMP/state-anchor" "$ANCHOR_DIR/apksim" --stop-standbys || true
           [ -z "$HEAD_DIR" ] || APKSIM_HOME="$RUNNER_TEMP/state-head" "$HEAD_DIR/apksim" --stop-standbys || true

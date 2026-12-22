@@ -10,10 +10,14 @@
 #   scripts/docker-build.sh --prefetch [BUILD OPTION...]
 # Only pulls and unpacks the cached layers a build needs (all but what comes from work/apksim.jar), which can go on
 # while scripts/build.sh compiles that jar. Needs work/runtime/lib.
+#   scripts/docker-build.sh --prebuild [BUILD OPTION...]
+# Then builds all that needs only the runtime (the Dockerfile's `runtime` stage: the flattened framework jar), which can
+# go on while Gradle builds the test app. Both leave the layers in the builder, for a build with the same options.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PREFETCH=""
+PREFETCH="" PREBUILD=""
 [[ "${1:-}" != --prefetch ]] || PREFETCH=1
+[[ "${1:-}" != --prebuild ]] || PREBUILD=1
 TAG="${1:-apksim:latest}"
 shift || true  # what is not one of the two below goes to the build, e.g. --build-arg TRAIN=0 or --build-arg VERSION=0.3.0
 SAVE="" CLASSES="" CLASSES_APKS=""
@@ -32,7 +36,7 @@ if docker buildx version >/dev/null 2>&1; then
 else
   BUILD=(/opt/homebrew/lib/docker/cli-plugins/docker-buildx build)
 fi
-CTX="$ROOT/work/docker-ctx${PREFETCH:+-prefetch}"
+CTX="$ROOT/work/docker-ctx${PREFETCH:+-prefetch}${PREBUILD:+-prebuild}"
 # Nothing from docs/, website/, .claude/ or README.md goes in: a commit that changes only those builds no release
 # candidate, and a tag after it promotes the one before (promote-release.py's INERT, release.yml's paths-ignore).
 rm -rf "$CTX"
@@ -51,7 +55,7 @@ python3 -I "$ROOT/scripts/so-imports.py" --loader-tables linux > "$CTX/compat-lo
 # The clips the build stage's decoder checks (native/linux/avdecoder_check.c, avaudio_check.c) decode; they are not shipped.
 mkdir -p "$CTX/media"
 cp "$ROOT"/testapks/media-fixture/clip.h264 "$ROOT"/testapks/media-fixture/clip.h265 "$ROOT"/testapks/media-fixture/clip.aac "$ROOT"/testapks/media-fixture/clip.mp3 "$CTX/media/"
-[[ -n "$PREFETCH" ]] || cp "$ROOT/testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk" "$CTX/train.apk"
+[[ -n "$PREFETCH$PREBUILD" ]] || cp "$ROOT/testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk" "$CTX/train.apk"
 # CI runners: the build's RUN steps use the host's network. In the build's own network apt-get could not resolve
 # Ubuntu's package servers ("Could not resolve 'archive.ubuntu.com'") while the runner itself could.
 # With a docker-container buildx builder (docker/setup-buildx-action), `--allow network.host` is required alongside `--network host`.
@@ -74,6 +78,11 @@ fi
 OPTIONS=("$@" ${APT_WEEK[@]+"${APT_WEEK[@]}"} ${NETWORK[@]+"${NETWORK[@]}"} ${PLATFORM[@]+"${PLATFORM[@]}"} -f "$ROOT/docker/Dockerfile")
 if [[ -n "$PREFETCH" ]]; then
   "${BUILD[@]}" "${OPTIONS[@]}" --target ci-prefetch --build-arg "CI_PREFETCH=$(date +%s)" --output type=cacheonly "$CTX"
+  rm -rf "$CTX"
+  exit 0
+fi
+if [[ -n "$PREBUILD" ]]; then
+  "${BUILD[@]}" "${OPTIONS[@]}" --target runtime --output type=cacheonly "$CTX"
   rm -rf "$CTX"
   exit 0
 fi

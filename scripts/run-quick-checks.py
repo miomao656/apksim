@@ -38,7 +38,7 @@ CHECKS = [
     ("Compat-table check", ["scripts/check-compat-table.sh"]),
     ("Class-cache siblings check", ["scripts/check-class-cache-siblings.sh"]),
     ("Class-cache hints check", ["scripts/check-class-cache-hints.sh"]),
-    # In CI the app leg checks the APK's profile (scripts/ci-smoke.sh): these do not wait for the minified build.
+    # In CI the minified leg checks the APK's profile (scripts/ci-smoke.sh): these do not wait for the minified build.
     ("Baseline profile check", ["scripts/check-baseline-profile.sh"] + [MINIFIED_APK] * os.path.isfile(os.path.join(ROOT, MINIFIED_APK))),
     ("Upload digest check", ["scripts/check-upload-digest.sh"]),
     ("Media probe check", ["scripts/check-media-probe.sh"]),

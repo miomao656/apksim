@@ -249,7 +249,8 @@ manifest declares, which Robolectric creates for every test) selects every test 
 `scripts/affected-check.py` (CI: the `affected` job, with `--image apksim:ci`; on pull requests only for
 changes to the selection, the runner, or the test app's build and the files it breaks: `scripts/ci-changes.sh`) on the test app
 (`testapks/composeapp`). It records the suite, breaks the files below with changes that compile, builds both APKs once with
-Gradle, runs the whole suite on the broken build and then, for each file, only what `--affected-by` selects for it alone.
+Gradle (in CI a job beside `build` has done that: `--build-broken`, `--broken`), runs the whole suite on the broken build, in
+shards balanced by the times the recording left (each test once), and then, for each file, only what `--affected-by` selects for it alone.
 Which file a failure is due to is known from its test's class (`CASES` names the classes that notice each file, and
 `MainActivity.kt` takes the rest), so a test missed for one file is not hidden by another file's selection. A test not
 named there that starts to notice `NullBindingService.kt` or `SyncCache.java` counts for `MainActivity.kt`. Measured when each file had a build of its own and the suite 42 tests:

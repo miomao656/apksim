@@ -3,7 +3,7 @@
 # scripts/ci-tests.sh, side by side where they do not compare times, and packed so that every leg takes about as long as
 # the others (docs/internals/scripts-docs-ci.md "How long a pull request waits"). Every part must be in a leg:
 # `scripts/ci-leg.sh --check` (a quick check) says which is not, and compares the legs with ci.yml's.
-#   scripts/ci-leg.sh LEG [IMAGE]     app, serve, replay, crawl, suites or options; IMAGE defaults to apksim:ci
+#   scripts/ci-leg.sh LEG [IMAGE]     app, serve, replay, crawl, suites, options or minified; IMAGE defaults to apksim:ci
 # The `testapp` artifact's APKs must be in place, adb on the PATH, and SHIPPED_IMAGE the image without filled caches.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,6 +28,7 @@ leg() {
     crawl) CRAWL_PARALLEL=4 smoke crawl ;;
     suites) tests observer; run_lanes suites::suites device::device ;;
     options) tests options ;;
+    minified) smoke minified ;;
     *) echo "ci-leg.sh: no leg '$1'" >&2; exit 2 ;;
   esac
 }
@@ -46,6 +47,7 @@ if [[ "${1:-}" == --check ]]; then
   for p in $parts; do
     grep -qx "$p" <<<"$covered" || { echo "ci-leg.sh: no leg runs the part '$p' of ci-smoke.sh or ci-tests.sh" >&2; missing=1; }
   done
+  # The `linux` job's matrix, and the leg a job of its own names (`linux-minified`).
   ci_legs="$({
     sed -nE '/^  linux:$/,/^    steps:$/s/^ +leg: \[(.*)\]$/\1/p' .github/workflows/ci.yml | tr -d ' ' | tr ',' '\n'
     sed -nE 's/^ +scripts\/ci-leg\.sh ([a-z]+)([[:space:]].*)?$/\1/p' .github/workflows/ci.yml

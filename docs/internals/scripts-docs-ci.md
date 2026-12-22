@@ -53,8 +53,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   "Several suites in one run"; `suites-check.py` in CI's quick checks, against instrument-check.py's stand-in apksim),
   `workers.py` (instrument.py `--workers`: processes that stay up and take classes from one
   queue, docs/workers.md; `workers-check.py` checks them on the test app), `affected.py` (instrument.py's test-impact recording and selection and its
-  time-balanced shards, see docs/affected-tests.md; `affected-check.py` checks them on the test app, breaking files
-  and rebuilding it), `capacity.py` (the machine's usable cores and memory, what `-j auto` and `--shards auto` make of them, and
+  time-balanced shards, see docs/affected-tests.md; `affected-check.py` checks them on the test app, with files broken
+  and rebuilt, in CI by a job of its own, `affected-apks`), `capacity.py` (the machine's usable cores and memory, what `-j auto` and `--shards auto` make of them, and
   the slots runs share with `APKSIM_JOBS`; `capacity-check.py` in CI's `instrument-checks`, made-up `/proc` and `/sys` trees and real
   processes), `affected-ci.py` (a pull request's affected-tests plan from the default branch's published map:
   `meta`, `plan` and `run`, falling back to the whole suite with a reason when the map is missing, foreign or stale;
@@ -116,7 +116,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   current one, keeping their time and never over one it has, and leaves a folder used within the day; the key is
   the same from a copy of the jar in another folder or with its entries reordered and re-timed; a process whose jar
   is renamed over keeps no classes (`ClassCache.JarNote`), for a change of time or of size alone),
-  `check-baseline-profile.sh [APK...]` (CI quick check; the app leg runs its other half, on the minified test app: `BaselineProfileCheck` encodes
+  `check-baseline-profile.sh [APK...]` (CI quick check; the `minified` leg runs its other half, on the minified test app: `BaselineProfileCheck` encodes
   V010_P profiles as androidx.profileinstaller writes them and reads them back field for field, up to 255 DEX files
   and one of 65,536 methods; malformed files (other magics and versions, every cut of the file, its zlib stream and
   its body, sizes and counts past them, a body over 16 MB) must throw what `AppClasses.queueProfile` catches, in
@@ -595,13 +595,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   for it (it works out its own answer): the runtime, the test app with its target-28 build, and the Linux
   image with the GHCR BuildKit cache `ghcr.io/aglose/apksim-candidate:buildcache-amd64`. `quick-checks`
   (`scripts/run-quick-checks.py -j 4`) runs after it: add an image-free check to `CHECKS` there, not as a step in
-  `ci.yml`. `instrument-check.py` and `capacity-check.py` have a runner to themselves (`instrument-checks`, after `changes`; `minified`, the test app's R8 build, is there too):
-  they check which processes run at once, which other checks beside them change. Then `linux-app` (`app`, which also waits for `minified`) and the `linux` legs (`serve`,
-  `replay`, `crawl`, `suites` and `options`): what each runs is in
+  `ci.yml`. `instrument-check.py` and `capacity-check.py` have a runner to themselves (`instrument-checks`, after
+  `changes`): they check which processes run at once, which other checks beside them change. `minified`, beside `build`,
+  makes the test app's R8 build, and `linux-minified` runs the checks that read it. Then the `linux` legs, `app`, `serve`,
+  `replay`, `crawl`, `suites` and `options`: what each runs is in
   `scripts/ci-leg.sh`, which runs one on any machine with Docker (`scripts/ci-leg.sh replay`). `affected` runs beside
   them when a change can reach it (all runs on `main`). `linux-smoke`, the required check, passes when `changes`,
-  `build`, `minified`, `instrument-checks`, `quick-checks`, `linux` and `linux-app` did and `affected` did or was skipped.
-  - `scripts/ci-smoke.sh`'s parts are `app`, `timing`, `device`, `replay`, `crawl`, `evidence` and `serve`;
+  `build`, `minified`, `instrument-checks`, `quick-checks`, `linux` and `linux-minified` did and `affected` did or was
+  skipped as not wanted.
+  - `scripts/ci-smoke.sh`'s parts are `app`, `minified`, `timing`, `device`, `replay`, `crawl`, `evidence` and `serve`;
     `scripts/ci-tests.sh`'s, the androidTest suite with `--instrument`, are `observer`, `suites` and `options`. Both run
     lanes side by side with `run_lanes` (`scripts/ci-lanes.sh`), each writing `lane-*.log` and ending with a `lanes:` line
     of seconds. `ci-leg.sh --check` (a quick check) fails for a part no leg runs and for a leg `ci.yml` does not name.
@@ -694,7 +696,8 @@ What was changed, and what keeps it short:
 
 - **The longest path is `build`, then one leg.** `build` does not wait for `changes`. Its Gradle work comes whole from
   Actions' cache where neither the libraries nor the test app changed, the image's cached layers are pulled while the runtime compiles (`ci-builder.sh`,
-  `docker-build.sh --prefetch`), and the image goes from BuildKit to a compressed file without Docker in between
+  `docker-build.sh --prefetch`). While Gradle still builds a changed test app, the layers that need only the runtime are
+  built (`docker-build.sh --prebuild`: the flattened framework jar), and the image goes from BuildKit to a compressed file without Docker in between
   (`docker-build.sh --save`). A leg reads that file into Docker while it downloads, in parallel ranges
   (`ci-load-image.sh --artifact`, `ci-fetch-artifact.py`): `actions/download-artifact` took 8 to 60 s before the loading,
   another 15, could start.
@@ -708,8 +711,9 @@ What was changed, and what keeps it short:
   sources, so for almost half the pull requests the cache above misses. Everything built together then took up to 7
   minutes, before any leg could start: R8 alone 2.5, and the release lint Gradle runs beside it 2 more. The debug apps take
   1.5 after a change of the app's sources (4 cores, Gradle's own cache filled). So the R8 build is a job of its own
-  (`minified`, after `changes`, skipped for docs-only changes), without the lint, and takes about as long; only
-  `linux-app` waits for it, and its cache key leaves out `src/androidTest`, which it does not contain.
+  beside `build` (`minified`: 5.2 minutes on its first run), without the lint; its cache key leaves out `src/androidTest`,
+  which it does not contain. Only `linux-minified` waits for it, a leg with some ten seconds of checks: those that read the
+  R8 APK.
 - **Six legs of about the same length.** More, shorter legs wait longer for runners than they save, and each spends half
   a minute fetching the image. A new check goes into a leg with room, beside something that waits; look at the `lanes:`
   lines of a run first. Most checks wait more than they work: the app leg, one session of five minutes for the most part,
@@ -724,11 +728,16 @@ What was changed, and what keeps it short:
   a minute. On a busy day the other job was still queued: 47 `build-arm64` jobs of one day spent 368 minutes of runners
   waiting, and some reached their 30-minute limit. Such a job `needs:` the other.
 - **`startup-gate` stops when it knows.** A commit well within its budget is accepted before the 20 rounds are over
-  (docs/startup-gate.md); one near or over it is measured as long as before.
+  (docs/startup-gate.md); one near or over it is measured as long as before. The anchor is fetched and trained in the
+  background from the job's first step, at a low priority; launches that only warm up run on both sides at once.
+- **`main` checks what a cancelled run left.** Several checks run for every code change only on `main`, whose runs cancel
+  each other: on 22 December 13 in a row did not finish. `ci-changes.sh` therefore compares a push to `main` with the
+  last commit whose run passed, not with the push before (a docs commit after a cancelled run used to check nothing).
 - **The same suite, or walk, is not run for each question.** The run with two tests that end their process is also the
   sharded run (`ci-tests.sh`, `suite_sharded`). `crawl-check.py`'s second walk is also the one with `--record-deps`, its
   allow-list is matched against the full sweep's findings and walked with for one perturbation, and with `--quick` it has no
-  walk that only prints a time. `affected-check.py` breaks its three files in one build and runs the broken suite once.
+  walk that only prints a time. `affected-check.py` breaks its three files in one build and runs the broken suite once, which
+  is also the run in shards balanced by time.
 
 Not done: Macs and runners are the account's. With 40 jobs at once (GitHub Pro) the same jobs, replayed through the
 recorded pushes, wait about a minute less in the median and much less at the worst.
