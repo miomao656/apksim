@@ -22,7 +22,7 @@ failing takes two whole batches, so a regression is caught about as often as wit
 and one that fails now and then must meet every round.
 With `--config scripts/footprint-gate.json` (metrics of mode `memory`, budgets `max_larger` and `slack_mb`) the same
 rounds measure memory instead: warm launches held still past the instance's idle trim, then `footprint` of the
-instance and of the standby that took the launch (docs/startup-gate.md, "Memory").
+instance and of the standby that took the launch, both installs launched together (docs/startup-gate.md, "Memory").
 Exit status: 0 within budget, 1 over budget, 2 the launches themselves failed or a gated metric had no samples."""
 import argparse, concurrent.futures, ctypes, json, math, os, random, re, socket, statistics, subprocess, sys, tempfile, threading, time
 
@@ -455,8 +455,8 @@ def main():
     failures, deaths = [], []
 
     def ready_all():
-        # A warm launch is followed by the next standby booting (seconds of CPU): no launch is measured while any
-        # standby of either install is still booting.
+        # A warm launch is followed by the next standby booting (seconds of CPU): no launch starts while any standby of
+        # either install is still booting (measure_memory's two start together, and so do their next standbys).
         if "warm" in modes or "memory" in modes:
             for s in sides.values():
                 if not s.standby_ready(deaths):
@@ -480,6 +480,10 @@ def main():
     def measure_memory():
         # Both sides at once: most of a memory launch is holding still, and a footprint, unlike a time, does not grow
         # because another instance is idle beside it. Each pair sees the same memory pressure.
+        if len({s.sock for s in sides.values()}) < len(sides):  # a build against itself: one standby for both
+            for side in sides:
+                measure(side, "memory")
+            return
         idle = ready_all()
         with concurrent.futures.ThreadPoolExecutor(len(sides)) as pool:
             done = list(pool.map(lambda s: s.launch(apk, "memory", cwd), sides.values()))

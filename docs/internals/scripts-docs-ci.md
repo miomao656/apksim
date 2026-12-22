@@ -711,7 +711,7 @@ What was changed, and what keeps it short:
   jobs start after it on a pull request; `affected`, `test-cpu-gate` and the arm64 jobs run only for changes that can reach them. A job
   after `linux-smoke` needs `!cancelled()` in its `if:`: without a status function GitHub skips a job when any job it
   needs, directly or not, was skipped, as `affected` often is.
-- **No job waits for another inside a runner.** `quick-checks` once started beside `build`, and the release's image and Mac
+- **No job waits for another of its run inside a runner.** `quick-checks` once started beside `build`, and the release's image and Mac
   jobs beside `apks`, to compile the runtime meanwhile, then waited for the other's APKs. With runners to spare that saved
   a minute. On a busy day the other job was still queued: 47 `build-arm64` jobs of one day spent 368 minutes of runners
   waiting, and some reached their 30-minute limit. Such a job `needs:` the other.

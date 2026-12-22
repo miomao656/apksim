@@ -124,9 +124,9 @@ as `activity-resumed` can be gated too. `"gate": false` reports a metric without
 ## Memory
 
 After the startup gate, the job runs `startup-gate.py` again with `scripts/footprint-gate.json`: the same rounds,
-shuffling, batches and decision, on a third kind of launch (`memory`). Each is a warm launch held still for 6 s past
-its first frame, which is past the instance's idle trim (3 s of a still screen, `HeapTrim`), then quit. Three figures
-in MB, from macOS's `footprint PID` (dirty and compressed memory, what Activity Monitor and memory pressure count):
+batches and decision, on a third kind of launch (`memory`). Each is a warm launch held still for 6 s past its first
+frame, which is past the instance's idle trim (3 s of a still screen, `HeapTrim`), then quit. Three figures in MB, from
+macOS's `footprint PID` (dirty and compressed memory, what Activity Monitor and memory pressure count):
 
 - **idle footprint**: the instance, at the end of the 6 s (gated);
 - **standby footprint**: the standby that took the launch, read just before it did (what the next one costs while it
@@ -135,7 +135,7 @@ in MB, from macOS's `footprint PID` (dirty and compressed memory, what Activity 
 
 In a round the anchor and this commit are launched at the same time, unlike the timed launches: most of a memory launch
 is holding still, a footprint does not grow because another instance idles beside it, and both see the same memory
-pressure.
+pressure. Two sides with one state folder (a build against itself) share a standby, so they still take turns.
 
 ```jsonc
 {
