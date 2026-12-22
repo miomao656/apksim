@@ -71,6 +71,7 @@ CHECKS = [
     ("GNU tools first in PATH", ["scripts/check-gnu-tools.sh"]),
     ("Saved launch options", ["scripts/check-launch-config.sh"]),
     ("visual-diff.py check", [sys.executable, "scripts/visual-diff-check.py"]),
+    ("ci-fetch-artifact.py check", [sys.executable, "scripts/ci-fetch-artifact.py", "--self-test"]),
     ("replay-adb.py check", [sys.executable, "scripts/replay-adb-check.py"]),
     ("crawl.py replay check", [sys.executable, "scripts/crawl-replay-check.py"]),
     ("crawl-select.py and --diff-seed check", [sys.executable, "scripts/crawl-select-check.py"]),
