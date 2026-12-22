@@ -168,8 +168,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   turns it off (on the launcher's warm list, as is `-Dapksim.speculateThreads`). `ci-smoke.sh`'s minified app leg
   checks that its first launch in the image finds, parses and matches its profile, and
   `scripts/check-baseline-profile.sh` (CI quick checks) reads profiles it encodes back field for field, refuses
-  malformed ones (every cut of the file, sizes past it) in time without allocating what they claim, and matches the
-  minified test app's profile to its DEX files by zip CRC.
+  malformed ones (every cut of the file, sizes past it) in time without allocating what they claim, and with the
+  minified APK there matches its profile to its DEX files by zip CRC (in CI the `minified` leg does that, which has the APK).
   A DEX file with a new CRC is not all new (issue 558): a rebuilt debug app changes nearly every file's checksum while
   ~99.7% of its classes are what they were, a string added anywhere moving every later index. Each saved class is also
   in `<package>.index` (content hash -> the pack holding it, entries whose pack is gone dropped at each save), by
