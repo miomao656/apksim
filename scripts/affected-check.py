@@ -20,7 +20,7 @@ them from there in place of building them.
 --image runs apksim in that Linux image (as CI does: `--apksim "docker run ..."`), else ./apksim. Work goes to
 work/affected-check (APKs, deps file, XML); --keep leaves it there.
 """
-import argparse, os, shutil, subprocess, sys, time
+import argparse, collections, os, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 
@@ -44,8 +44,12 @@ CASES = [
 
 
 def cases(xml):
-    """{(class, method): failed?} from a JUnit XML file."""
-    return {(c.get("classname"), c.get("name")): c.find("failure") is not None for c in ET.parse(xml).iter("testcase")}
+    """{(class, method): failed?} from a JUnit XML file, in which no test may be twice."""
+    found = [((c.get("classname"), c.get("name")), c.find("failure") is not None) for c in ET.parse(xml).iter("testcase")]
+    twice = sorted(t for t, n in collections.Counter(t for t, _ in found).items() if n > 1)
+    if twice:
+        sys.exit(f"  FAIL  {len(twice)} tests ran more than once ({os.path.basename(xml)}): {twice[:5]}")
+    return dict(found)
 
 
 def build_broken(into):

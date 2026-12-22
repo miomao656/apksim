@@ -196,7 +196,7 @@ def record(fport):
     d.tap_text("Fetch")
     r = d.wait_text(lambda t: t.startswith("okhttp:") and not t.endswith(("idle", "fetching")))
     check(r is not None and r.startswith("okhttp: 200"), f"fetched from the fixture: {r}")
-    time.sleep(1)
+    time.sleep(4)  # (every replay gives the answer as long to arrive: with 1 s, two replays on a loaded machine were late)
     d("back")
     d("settle 10000")
     d.tap_text("Italian vacation")

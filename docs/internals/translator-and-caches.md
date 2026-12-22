@@ -165,7 +165,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The R8 app's first launch, local, no class cache, medians of 5 interleaved: 633 ms without the profile and 539 ms
   with it (5 threads: 534 ms) one day, 542 and 514 ms another; 355 ms with exact hints and no translations (the main
   thread still translates 500-1,000 classes itself without them), 250 ms cached. `-Dapksim.baselineProfile=false`
-  turns it off (on the launcher's warm list, as is `-Dapksim.speculateThreads`). `ci-smoke.sh`'s minified app leg
+  turns it off (on the launcher's warm list, as is `-Dapksim.speculateThreads`). `ci-smoke.sh`'s `minified` part
   checks that its first launch in the image finds, parses and matches its profile, and
   `scripts/check-baseline-profile.sh` (CI quick checks) reads profiles it encodes back field for field, refuses
   malformed ones (every cut of the file, sizes past it) in time without allocating what they claim, and with the

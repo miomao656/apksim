@@ -72,7 +72,9 @@ jobs:
           PRIVATE_DENYLIST: ${{ secrets.PRIVATE_DENYLIST }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
-          BASE: ${{ github.event.pull_request.base.sha || steps.diff.outputs.base || github.event.before }}
+          # (A push's own commits, not all since the last passed run: a message cannot be changed once it is on main, and
+          # would keep every later run there from passing.)
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.head_ref || github.ref_name }}
         run: |

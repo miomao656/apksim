@@ -18,7 +18,6 @@
 #   framework jar, the Robolectric copies, the test runner, the image's recipe) and the gate itself: `test-cpu-gate`, which is
 #   advisory, runs for those; on main, every code change runs it.
 # - app: whether the test app's own sources changed (what `changed-lines` reports on).
-# - base: on a push to main, the commit it was compared with (empty when none was found: everything runs).
 #   scripts/ci-changes.sh EVENT REF BASE HEAD   (writes to $GITHUB_OUTPUT; BASE is a pull request's; GH_TOKEN with
 #                                                actions: read for main's; GREEN_BASE=SHA in place of asking)
 #   scripts/ci-changes.sh --files < LIST        (prints them for a pull request that changed the files on stdin)
@@ -62,4 +61,5 @@ if [[ -n "$files" ]]; then
     has "$cpu_re" || cpu=false
   fi
 fi
-for o in code startup arm64 loader affected cpu app base; do echo "$o=${!o}"; done | tee -a "${GITHUB_OUTPUT:-/dev/null}"
+[[ -z "$base" ]] || echo "compared with $base, the last commit of main whose run passed" >&2
+for o in code startup arm64 loader affected cpu app; do echo "$o=${!o}"; done | tee -a "${GITHUB_OUTPUT:-/dev/null}"
