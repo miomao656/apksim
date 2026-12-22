@@ -15,9 +15,10 @@ judged each on its own launches: a metric fails only when two batches are over b
 machine does not fail a pull request; a batch over its limit, significant or not, is followed by another (at most
 three), and a median still over its limit at the end without a second significant batch is reported (not failed) as
 inconclusive. A batch need not run all its rounds to pass a metric: with `accept` in the config, a metric is accepted
-as soon as its launches so far show, by the same test, that the head is within its limit (p < `accept.p`, from round
-`accept.from` on), and a kind of launch whose metrics are all decided is not measured any more. Only passing is early:
-failing takes two whole batches, so a regression is caught about as often as with every round run
+as soon as its launches so far show, by the same test, that the head is within its limit (p < the `p` of the last step
+of `accept` whose `from` this round has reached: less sure is enough late in a batch, whose end passes on the median
+alone), and a kind of launch whose metrics are all decided is not measured any more. Only passing is early: failing
+takes two whole batches, so a regression is caught about as often as with every round run
 (docs/startup-gate.md). Once any launch has failed, nothing is accepted early: a failed launch has no time to compare,
 and one that fails now and then must meet every round.
 With `--config scripts/footprint-gate.json` (metrics of mode `memory`, budgets `max_larger` and `slack_mb`) the same
@@ -119,7 +120,7 @@ class Install:
         return False
 
     def stop_standbys(self):
-        subprocess.run([self.launcher, "--stop-standbys"], env=self.env, capture_output=True)
+        subprocess.run([self.launcher, "--stop-standbys"], env=self.env, capture_output=True)  # (a second or so)
 
     def launch(self, apk, mode, cwd):
         if mode == "memory":
@@ -141,9 +142,9 @@ class Install:
             return None, "launched cold: no standby took it\n" + p.stderr[-2000:]
         return marks, None
 
-    def launch_memory(self, apk, cwd, hold=MEMORY_HOLD):
-        """A warm launch held still for `hold` s past its first frame, past the instance's idle trim (Host.Memory, 3 s
-        still), then quit. Marks (MB): `standby footprint`, the ready standby's before it takes the launch (what the
+    def launch_memory(self, apk, cwd):
+        """A warm launch held still for MEMORY_HOLD s past its first frame, past the instance's idle trim (Host.Memory,
+        3 s still), then quit. Marks (MB): `standby footprint`, the ready standby's before it takes the launch (what the
         next one costs while it waits, beside the instance), `idle footprint`, the instance's, and `with standby`,
         their sum: what one app open costs on a Mac."""
         try:
@@ -171,7 +172,7 @@ class Install:
         fp = None
         try:
             if frame.wait(180) and p.poll() is None:
-                time.sleep(hold)
+                time.sleep(MEMORY_HOLD)
                 pid = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True,
                                      text=True).stdout.split()
                 fp = footprint_mb(int(pid[0])) if pid else None
@@ -306,6 +307,11 @@ def within_budget(m, base, head, p):
             and mann_whitney_greater(head, limits) < p)
 
 
+def accept_p(accept, i):
+    """The p-value below which a metric is accepted after round `i`, or None: that of the last step reached."""
+    return next((s["p"] for s in reversed(accept or []) if i >= s["from"]), None)
+
+
 def rounds_until_decided(metrics, open_metrics, runs, accept, measure_round, samples, alpha, failures=()):
     """One batch: up to `runs` rounds of the kinds of launch (modes) that `open_metrics` still need, each metric's row
     judged when it is accepted (`within_budget`) or at the batch's end. measure_round(i, modes) adds one round's
@@ -317,11 +323,12 @@ def rounds_until_decided(metrics, open_metrics, runs, accept, measure_round, sam
         gated = [n for n in undecided if metrics[n].get("gate", True)]
         modes = sorted({metrics[n]["mode"] for n in gated or undecided})
         measure_round(i, modes)
-        if accept and not failures and accept["from"] <= i < runs:
+        p = accept_p(accept, i)
+        if p and not failures and i < runs:
             for n in gated:
                 m = metrics[n]
                 if within_budget(m, samples["base"][m["mode"]].get(m["mark"], []),
-                                 samples["head"][m["mode"]].get(m["mark"], []), accept["p"]):
+                                 samples["head"][m["mode"]].get(m["mark"], []), p):
                     rows[n] = row(n)
                     undecided.remove(n)
             if gated and not any(n in undecided for n in gated):
@@ -379,12 +386,14 @@ def self_test():
     # Early acceptance: a head well within its budget ends its batch early, one kind of launch before the other; a head
     # clearly over budget is not accepted, so it gets every round of two batches, as without `accept`.
     both = {"warm": metrics["warm"], "cold": {"mode": "cold", "mark": "first-frame", "max_slower": 0.10, "slack_ms": 40}}
+    steps = [{"from": 3, "p": 0.05}, {"from": 12, "p": 0.2}]
     for name, warm_ms, cold_ms, fails_at, want in (
             ("clearly within budget: both kinds end at the first look", 190, 700, 0,
-             ({"warm": 5, "cold": 5}, ["ok", "faster"])),
+             ({"warm": 3, "cold": 3}, ["ok", "faster"])),
             ("cold ends early, a slow warm gets every round", 280, 700, 0,
-             ({"warm": 20, "cold": 5}, ["over budget", "faster"])),
-            ("right at the limit: every round", 235, 1140, 0, ({"warm": 20, "cold": 20}, None)),
+             ({"warm": 20, "cold": 3}, ["over budget", "faster"])),
+            ("a little over the limit: every round", 238, 1143, 0, ({"warm": 20, "cold": 20}, None)),
+            ("a little within it: not before the second step", 233, 700, 0, ({"warm": 12, "cold": 3}, ["ok", "faster"])),
             ("a launch that failed: every round (one warm launch without a time)", 190, 700, 3,
              ({"warm": 19, "cold": 20}, ["ok", "faster"]))):
         failed, samples = [], {side: {"warm": {}, "cold": {}} for side in ("base", "head")}
@@ -400,7 +409,7 @@ def self_test():
                         continue
                     samples[side][mode].setdefault("first-frame", []).append(speed[side][mode] + jitter[(i + 3 * k) % 8])
 
-        got = rounds_until_decided(both, list(both), 20, {"from": 5, "p": 0.05}, one_round, samples, 0.05, failed)
+        got = rounds_until_decided(both, list(both), 20, steps, one_round, samples, 0.05, failed)
         rounds = {mode: len(samples["head"][mode]["first-frame"]) for mode in ("warm", "cold")}
         fine = rounds == want[0] and (want[1] is None or [got["warm"]["verdict"], got["cold"]["verdict"]] == want[1])
         print(f"{'ok  ' if fine else 'FAIL'} {name}: {rounds}, {got['warm']['verdict']}, {got['cold']['verdict']}")
@@ -454,9 +463,12 @@ def main():
     batches = []  # per batch: side -> mode -> mark -> launches (ms)
     failures, deaths = [], []
 
+    # Whether the two sides can launch at once (a build against itself has one standby for both).
+    apart = len({s.sock for s in sides.values()}) == len(sides)
+
     def ready_all():
         # A warm launch is followed by the next standby booting (seconds of CPU): no launch starts while any standby of
-        # either install is still booting (measure_memory's two start together, and so do their next standbys).
+        # either install is still booting (those of measure_together's two launches boot together).
         if "warm" in modes or "memory" in modes:
             for s in sides.values():
                 if not s.standby_ready(deaths):
@@ -473,22 +485,23 @@ def main():
 
     def measure(side, mode, record=True):
         idle = ready_all()
-        # A memory launch that only warms up has nothing to hold still for.
-        note(side, mode, idle, record, *(sides[side].launch(apk, mode, cwd) if record or mode != "memory"
-                                         else sides[side].launch_memory(apk, cwd, hold=0)))
+        note(side, mode, idle, record, *sides[side].launch(apk, mode, cwd))
 
-    def measure_memory():
-        # Both sides at once: most of a memory launch is holding still, and a footprint, unlike a time, does not grow
-        # because another instance is idle beside it. Each pair sees the same memory pressure.
-        if len({s.sock for s in sides.values()}) < len(sides):  # a build against itself: one standby for both
+    def measure_together(mode, record=True):
+        # Both sides at once: for launches whose time does not count.
+        if not apart:
             for side in sides:
-                measure(side, "memory")
+                measure(side, mode, record)
             return
         idle = ready_all()
         with concurrent.futures.ThreadPoolExecutor(len(sides)) as pool:
-            done = list(pool.map(lambda s: s.launch(apk, "memory", cwd), sides.values()))
+            done = list(pool.map(lambda s: s.launch(apk, mode, cwd), sides.values()))
         for side, result in zip(sides, done):
-            note(side, "memory", idle, True, *result)
+            note(side, mode, idle, record, *result)
+
+    def stop_all():
+        with concurrent.futures.ThreadPoolExecutor(len(sides)) as pool:
+            list(pool.map(Install.stop_standbys, sides.values() if apart else [sides["base"]]))
 
     def note(side, mode, idle, record, marks, err):
         if marks is None:
@@ -509,20 +522,21 @@ def main():
             for k, v in marks.items():
                 batches[-1][side][mode].setdefault(k, []).append(v)
 
-    for s in sides.values():
-        s.stop_standbys()
-    # The first launches of an APK translate its classes and fill the class cache; a standby's first launch after
-    # its boot is not typical either. Not measured.
+    stop_all()
+    # The first launches of an APK translate its classes and fill the class cache. Not measured, so both sides at once.
+    # Over 64 earlier runs a second launch of each kind was already as fast as the job's median. A memory launch is held
+    # still here too: what runs after the first frame fills the cache as well, and without it round 1's instances were a
+    # quarter larger than every later round's.
     print("warming up", flush=True)
-    for _ in range(2):
-        for side in sides:
-            for mode in modes:
-                measure(side, mode, record=False)
+    for mode in modes:
+        measure_together(mode, record=False)
 
     def one_round(i, modes):
         print(f"round {i} of batch {len(batches)}", flush=True)
         if "memory" in modes:
-            measure_memory()
+            # Most of a memory launch is holding still, and a footprint, unlike a time, does not grow because another
+            # instance is idle beside it. Each pair sees the same memory pressure.
+            measure_together("memory")
         plan = [(side, mode) for side in sides for mode in modes if mode != "memory"]
         random.shuffle(plan)
         for side, mode in plan:
@@ -539,8 +553,7 @@ def main():
         if missing:
             print(f"startup-gate: no samples for gated metric(s) {', '.join(missing)}: no launch printed their mark "
                   f"(a mark from -Dapksim.timing=verbose needs that switch)", file=sys.stderr)
-            for side in sides.values():
-                side.stop_standbys()
+            stop_all()
             sys.exit(2)
         for n, r in rows.items():
             history[n].append(r)
@@ -553,8 +566,7 @@ def main():
         # With them, what is only reported of the same kinds of launch.
         kinds = {metrics[n]["mode"] for n in over_limit}
         pending = [n for n in metrics if n in over_limit or (metrics[n]["mode"] in kinds and not metrics[n].get("gate", True))]
-    for side in sides.values():
-        side.stop_standbys()
+    stop_all()
     # Each metric's numbers in the last batch that measured it, with its verdict over all its batches.
     rows = [history[n][-1] for n in metrics]
     for r in rows:
@@ -575,8 +587,9 @@ def main():
             f"launches each of `{os.path.basename(apk)}` (headless, `--no-network`), from the launcher's start to the "
             "app's first frame")
     pressure = [v for side in batches[-1].values() for v in side.get("memory", {}).get("memory-pressure", [])]
+    steps = ", ".join("p < {p} from round {from}".format(**s) for s in accept or [])
     early = (f" A kind of launch stops before its {runs} rounds once its launches show it within budget "
-             f"(p < {accept['p']}, from round {accept['from']})." if accept else "")
+             f"({steps})." if accept else "")
     report = [f"### {'Memory' if memory else 'Startup time'}: {a.head_name} against {base_name}", "",
               table(rows, base_name, a.head_name, "smaller" if memory else "faster"),
               *(per_batch if len(batches) > 1 else []), "",
