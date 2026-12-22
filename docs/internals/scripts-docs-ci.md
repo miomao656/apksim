@@ -607,9 +607,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     7491-7498 and 7510 in `replay`, 7402-7406 in `serve`. `drive.py` takes `APKSIM_DRIVE_TRIES`,
     so a probe of a free port skips the 20 s of retries.
   - What compares times, counts pictures or compares recorded pictures must not share its cores: `timing` and `observer`
-    run alone, `evidence` once one replay lane is left, `serve`'s drag-window and sound checks one after the other before its lanes. A recording replayed on a full machine draws a
-    different frame at its marks ("diverged at point 4"), a decoder draws fewer than it must, and tests that follow the
-    real clock miss their deadlines: each happened while the legs were packed.
+    run alone, `evidence` once one replay lane is left, `serve`'s drag-window and sound checks one after the other before
+    its lanes. A recording replayed on a full machine draws a different frame at its marks ("diverged at point 4"), a
+    decoder draws fewer than it must, tests that follow the real clock miss their deadlines, and `serve`'s drags see
+    4 video frames (the journeys beside its lanes): each happened while the legs were packed.
   `test-cpu-gate` (with the `build` job's image and the anchor's from GHCR, after `linux-smoke`; on pull requests only for
   what most of a test run's CPU goes to, `cpu` in `ci-changes.sh`, on `main` always) runs
   `scripts/test-cpu-gate.py --advisory`: a summary and a warning, never a failure, until about 30 jobs have shown

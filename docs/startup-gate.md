@@ -133,6 +133,10 @@ in MB, from macOS's `footprint PID` (dirty and compressed memory, what Activity 
   waits: an instance starts it 1 s after its first frame; reported, not gated);
 - **with standby**: their sum, what one app open costs on a Mac (gated).
 
+In a round the anchor and this commit are launched at the same time, unlike the timed launches: most of a memory launch
+is holding still, a footprint does not grow because another instance idles beside it, and both see the same memory
+pressure.
+
 ```jsonc
 {
   "anchor": "v0.90.0",        // the release measured against (can move independently of startup-gate.json)

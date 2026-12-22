@@ -24,7 +24,7 @@ With `--config scripts/footprint-gate.json` (metrics of mode `memory`, budgets `
 rounds measure memory instead: warm launches held still past the instance's idle trim, then `footprint` of the
 instance and of the standby that took the launch (docs/startup-gate.md, "Memory").
 Exit status: 0 within budget, 1 over budget, 2 the launches themselves failed or a gated metric had no samples."""
-import argparse, ctypes, json, math, os, random, re, socket, statistics, subprocess, sys, tempfile, threading, time
+import argparse, concurrent.futures, ctypes, json, math, os, random, re, socket, statistics, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (-Dapksim.timing=verbose marks end with the process's CPU so far, "  cpu N ms", since issue 205; older releases'
@@ -218,10 +218,19 @@ def memory_pressure():
         return 1
 
 
+PORTS, PORTS_LOCK = set(), threading.Lock()
+
+
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A free port that no launch of this run was given before: two are launched at once."""
+    with PORTS_LOCK:
+        while True:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            if port not in PORTS:
+                PORTS.add(port)
+                return port
 
 
 def mann_whitney_greater(xs, ys):
@@ -465,8 +474,19 @@ def main():
     def measure(side, mode, record=True):
         idle = ready_all()
         # A memory launch that only warms up has nothing to hold still for.
-        marks, err = (sides[side].launch(apk, mode, cwd) if record or mode != "memory"
-                      else sides[side].launch_memory(apk, cwd, hold=0))
+        note(side, mode, idle, record, *(sides[side].launch(apk, mode, cwd) if record or mode != "memory"
+                                         else sides[side].launch_memory(apk, cwd, hold=0)))
+
+    def measure_memory():
+        # Both sides at once: most of a memory launch is holding still, and a footprint, unlike a time, does not grow
+        # because another instance is idle beside it. Each pair sees the same memory pressure.
+        idle = ready_all()
+        with concurrent.futures.ThreadPoolExecutor(len(sides)) as pool:
+            done = list(pool.map(lambda s: s.launch(apk, "memory", cwd), sides.values()))
+        for side, result in zip(sides, done):
+            note(side, "memory", idle, True, *result)
+
+    def note(side, mode, idle, record, marks, err):
         if marks is None:
             failures.append(f"{side} {mode}: {err}")
             print(f"  {side:4} {mode}: FAILED {err.splitlines()[0]}", flush=True)
@@ -497,7 +517,9 @@ def main():
 
     def one_round(i, modes):
         print(f"round {i} of batch {len(batches)}", flush=True)
-        plan = [(side, mode) for side in sides for mode in modes]
+        if "memory" in modes:
+            measure_memory()
+        plan = [(side, mode) for side in sides for mode in modes if mode != "memory"]
         random.shuffle(plan)
         for side, mode in plan:
             measure(side, mode)
