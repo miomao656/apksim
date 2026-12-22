@@ -22,8 +22,8 @@ drive() { python3 "$ROOT/scripts/drive.py" "$PORT" "$@"; }
 # over the control channel, the adb device, --activity, the camera, crashes and exits), timing (what compares times or counts
 # pictures: gestures, still frames, a decoder; run it with nothing beside it), minified (the test app's R8 build, where
 # :app:assembleMinified built it), device (network, data slot, APK
-# cache, standby pool and spawn race, memory pressure), replay (replay, bisect, journeys, scenes, coverage, Baseline Profiles,
-# screenshot tests, a skin drawn around the screen), crawl (the walk of the test app and what is compared with it), sweep
+# cache, standby pool and spawn race, memory pressure), replay (replay, journeys, scenes, coverage, Baseline Profiles,
+# a skin drawn around the screen), bisect (a recording's first bad build, and screenshot tests), crawl (the walk of the test app and what is compared with it), sweep
 # (the crawler's other checks), evidence (a bug's recording to pull request evidence), serve (with its standby at --max
 # and a read-only cache folder) and share (a session's viewers, which counts pictures: with nothing beside it).
 part() { [[ " ${SMOKE_PARTS:-all} " == *" all "* || " ${SMOKE_PARTS:-all} " == *" $1 "* ]]; }
@@ -1097,7 +1097,12 @@ replay_lane_journey_skin() {
   # pixels, a rotation turning both, skin off and an unknown skin refused (the window's clicks are Mac only: --window there).
   python3 "$ROOT/scripts/skin-window-check.py" "$APK" --docker "$IMAGE" --out "$OUT/skin" --port 7510 | tee "$OUT/skin-check.log"
 }
-replay_lane_bisect_snap() {
+run_lanes "replay-basic::replay_lane_basic" "signin-scenes::replay_lane_signin_scenes" "cov-crash-profile::replay_lane_cov_crash_profile" \
+  "journey-skin::replay_lane_journey_skin"
+fi  # replay
+
+if part bisect; then
+bisect_snapshots() {
   BISECTCHECK_PORT=7496 python3 "$ROOT/scripts/bisect-rec-check.py" "$APK" "$OUT/bisect" --image "$IMAGE"  # docs/replay.md
   # Screenshot tests in the image (scripts/snapshot.py, docs/snapshots.md), on a small matrix: record goldens, run again
   # against them (the image must give the same pixels), then a spec whose home screen shows something else (one FAB tap)
@@ -1157,9 +1162,8 @@ assert s["counts"]["regression"] == home and s["counts"]["missing"] == 0, s["cou
 print(f"visual diff: {home} regressions reported, threshold failed as asked")
 EOF
 }
-run_lanes "replay-basic::replay_lane_basic" "signin-scenes::replay_lane_signin_scenes" "cov-crash-profile::replay_lane_cov_crash_profile" \
-  "journey-skin::replay_lane_journey_skin" "bisect-snap::replay_lane_bisect_snap"
-fi  # replay
+run_lanes "bisect-snap::bisect_snapshots"
+fi  # bisect
 
 if part crawl || part sweep || part evidence; then
 CRAWL_TIMING_FLAG="$OUT/.crawl-timing-done"

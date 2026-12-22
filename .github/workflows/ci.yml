@@ -286,8 +286,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      # As .github/actions/linux-build's test app: the APKs whole, under a hash of what they are made of. Gradle takes 80 to
+      # 190 s for them, which made `affected` the last job of a pull request.
+      - name: The broken test app, from the cache
+        id: broken
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/broken
+          key: apksim-broken-v1-${{ hashFiles('testapks/composeapp/**', '!testapks/composeapp/*/build/**', '!testapks/composeapp/*/build-*/**', '!testapks/composeapp/build/**', '!testapks/composeapp/.gradle/**', '!testapks/composeapp/.kotlin/**', 'scripts/affected-check.py', '.github/actions/linux-build/action.yml') }}
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.broken.outputs.cache-hit != 'true'
       - name: Build the broken test app
+        if: steps.broken.outputs.cache-hit != 'true'
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: python3 scripts/affected-check.py --build-broken "$RUNNER_TEMP/broken"
@@ -605,7 +615,7 @@ jobs:
         run: scripts/ci-load-image.sh --artifact image-arm64
       - name: Smoke test (${{ matrix.leg }})
         env:
-          SMOKE_PARTS: ${{ fromJSON('{"app":"app minified timing","serve-tests":"serve share","device-replay":"device replay","crawl":"crawl sweep evidence"}')[matrix.leg] }}
+          SMOKE_PARTS: ${{ fromJSON('{"app":"app minified timing","serve-tests":"serve share","device-replay":"device replay bisect","crawl":"crawl sweep evidence"}')[matrix.leg] }}
           GAPS_CHECK: strict  # as the x86_64 app leg
           SMOKE_WEBRTC: required
           SMOKE_MINIFIED: required

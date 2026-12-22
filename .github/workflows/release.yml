@@ -536,7 +536,7 @@ jobs:
       - name: Smoke test (${{ matrix.leg }})
         if: "!startsWith(matrix.leg, 'tests-')"
         env:
-          SMOKE_PARTS: ${{ fromJSON('{"app":"app timing","serve":"serve","device":"device share","replay":"replay","crawl":"crawl","sweep":"sweep evidence"}')[matrix.leg] }}
+          SMOKE_PARTS: ${{ fromJSON('{"app":"app timing","serve":"serve","device":"device share","replay":"replay","crawl":"crawl evidence","sweep":"sweep bisect"}')[matrix.leg] }}
           SHIPPED_IMAGE: apksim:shipped
           CRAWL_PARALLEL: 4
         run: |

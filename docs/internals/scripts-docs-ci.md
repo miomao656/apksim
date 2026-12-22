@@ -603,7 +603,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   them when a change can reach it (all runs on `main`). `linux-smoke`, the required check, passes when `changes`,
   `build`, `minified`, `instrument-checks`, `quick-checks`, `linux` and `linux-minified` did and `affected` did or was
   skipped as not wanted.
-  - `scripts/ci-smoke.sh`'s parts are `app`, `minified`, `timing`, `device`, `replay`, `crawl` and `sweep`
+  - `scripts/ci-smoke.sh`'s parts are `app`, `minified`, `timing`, `device`, `replay`, `bisect`, `crawl` and `sweep`
     (`crawl-check.py --part walk` and `sweep`), `evidence`, `serve` and `share`; `scripts/ci-tests.sh`'s, the
     androidTest suite with `--instrument`, are `observer`, `suites`, `options` and `tools`. Both run
     lanes side by side with `run_lanes` (`scripts/ci-lanes.sh`), each writing `lane-*.log` and ending with a `lanes:` line
@@ -707,6 +707,8 @@ What was changed, and what keeps it short:
   (`docker-build.sh --save`). A leg reads that file into Docker while it downloads, in parallel ranges
   (`ci-load-image.sh --artifact`, `ci-fetch-artifact.py`): `actions/download-artifact` took 8 to 60 s before the loading,
   another 15, could start.
+  `affected` waits for `build` and for the broken test app (`affected-apks`), which comes whole from the cache too: built
+  each time, 80 to 190 s, it made `affected` end after every leg.
 - **Classes are translated once.** A container starts from the image, whose class cache was empty: each of a leg's ~50
   launches spent about 6 CPU-seconds translating the same APK (10.2 against 3.7 for a first launch). `build` translates the
   test APKs once (the Dockerfile's `ci-classes`, `docker-build.sh --classes`) and `ci-load-image.sh` lays the packs over
@@ -719,13 +721,13 @@ What was changed, and what keeps it short:
   1.5 after a change of the app's sources (4 cores, Gradle's own cache filled). So the R8 build is a job of its own
   beside `build` (`minified`: 5.2 minutes on its first run), without the lint; its cache key leaves out `src/androidTest`,
   which it does not contain. Only `linux-minified` waits for it, a leg with ten seconds of checks.
-- **Nine legs of about the same length.** The longest decides. On GitHub six had 184 to 210 s of checks each; nine have
-  100 to 180 on a slower machine than GitHub's. Each leg also spends about 45 s on its runner's start and on fetching
-  the image, and takes one of the 20 places, so a new check goes into a leg with room, beside something that waits: look
-  at the `lanes:` lines of a run first. Most checks wait more than they work: the app leg, one session of five minutes
-  for the most part, kept 1.1 of its 4 cores busy, and is now seven sessions beside each other. A check of several
-  independent parts takes one to run (`replay-check.py --part`, `crawl-check.py --part`, `serve-check.py
-  --rejoin-only`), so that its parts can be lanes or legs.
+- **Nine legs of about the same length.** The longest decides. On GitHub six had 184 to 210 s of checks each; nine had
+  102 to 196 on their first run, after which the bisect part moved from `replay`, the longest, beside the sweep. Each
+  leg also spends about 45 s on its runner's start and on fetching the image, and takes one of the 20 places, so a new
+  check goes into a leg with room, beside something that waits: look at the `lanes:` lines of a run first. Most checks
+  wait more than they work: the app leg, one session of five minutes for the most part, kept 1.1 of its 4 cores busy,
+  and is now seven sessions beside each other. A check of several independent parts takes one to run (`replay-check.py
+  --part`, `crawl-check.py --part`, `serve-check.py --rejoin-only`), so that its parts can be lanes or legs.
 - **`release-checks` is required too**, and a pull request that changes `docker/`, the build action or `release.yml` (17 %
   of the code changes) waited longest for it: `changes`, `apks`, `image`, then eight minutes for half of the suite with a
   process per test on x86_64. Now `apks` reads the diff itself, the images are built as `ci.yml` builds them, the legs

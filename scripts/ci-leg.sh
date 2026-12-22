@@ -15,14 +15,16 @@ smoke() {  # smoke PART...: ci-smoke.sh's parts, their files in smoke/ (the firs
 tests() { scripts/ci-tests.sh "$IMAGE" "$@"; }  # tests PART...: ci-tests.sh's
 tools() { tests tools; }
 device() { smoke device; }
+sweep() { CRAWL_PARALLEL=4 smoke sweep; }
+bisect() { smoke bisect; }
 leg() {
   case "$1" in
     app) smoke app; tests observer ;;
     timing) smoke timing; smoke share ;;
     serve) smoke serve ;;
     replay) smoke replay ;;
-    crawl) CRAWL_PARALLEL=4 smoke crawl ;;
-    sweep) CRAWL_PARALLEL=4 smoke sweep; smoke evidence ;;
+    crawl) CRAWL_PARALLEL=4 smoke crawl evidence ;;
+    sweep) run_lanes sweep::sweep bisect::bisect ;;
     suites) tests suites ;;
     options) tests options ;;
     tools) run_lanes tools::tools device::device ;;
